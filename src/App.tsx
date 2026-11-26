@@ -45,13 +45,28 @@ import { SprintClosureView } from './components/SprintClosureView';
 import { SettingsView } from './components/SettingsView';
 import { StoryDetailModal } from './components/StoryDetailModal';
 import { StandupRunnerModal } from './components/StandupRunnerModal';
+import { DailyReportModal } from './components/DailyReportModal';
 import { AdoConfigModal } from './components/AdoConfigModal';
 import { Footer } from './components/Footer';
 import { EasterEggModal } from './components/EasterEggModal';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, AlertTriangle } from 'lucide-react';
 import { normalize } from './utils/normalize';
+import { dailyUpdatesDb } from './services/dailyUpdatesDb';
+import {
+  buildReportId,
+  filterDailyUpdatesForScope,
+  generateOriginalReportText,
+  isAllProjectsFilter,
+  isAllRegionsFilter,
+  isDailyReportOutdated,
+} from './utils/dailyUpdates';
+import { useLocalCalendarDate } from './utils/useLocalCalendarDate';
+import { exportReportToDocx } from './utils/reportExport';
 
 export default function App() {
+  // Live local calendar date (YYYY-MM-DD), automatically updates across midnight / tab wake
+  const todayDate = useLocalCalendarDate();
+
   // Navigation tab
   const [activeTab, setActiveTab] = useState<MainNavTab>('sprint');
 
@@ -157,11 +172,15 @@ export default function App() {
   // Modals state
   const [selectedStory, setSelectedStory] = useState<WorkItemStory | null>(null);
   const [isStandupRunnerOpen, setIsStandupRunnerOpen] = useState<boolean>(false);
+  const [isDailyReportOpen, setIsDailyReportOpen] = useState<boolean>(false);
   const [isAdoConfigOpen, setIsAdoConfigOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastType, setToastType] = useState<'success' | 'error'>('success');
+  const [dailyUpdatesVersion, setDailyUpdatesVersion] = useState<number>(0);
   const [queryDiagnostics, setQueryDiagnostics] = useState<any>(null);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
+    setToastType(type);
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
@@ -232,6 +251,8 @@ export default function App() {
     }
 
     initPlatform();
+    // Enforce 12-month retention policy for browser-local Report History
+    dailyUpdatesDb.purgeExpiredReportHistory().catch(() => {});
   }, []);
 
   // Visible projects in filter (excluding hidden)
@@ -531,12 +552,118 @@ export default function App() {
     }
   };
 
-  // Export current filtered backlog
+  // Export current filtered backlog (Existing CSV Export — unchanged)
   const handleExportCsv = () => {
     const filename = `SIT-Nexus-${filter.region}-${filter.project.replace(/\s+/g, '_')}-${filter.sprint}.csv`;
     exportStoriesToCsv(displayStories, filename);
     showToast(`Exported ${displayStories.length} items to CSV`);
   };
+
+  // Export Daily Standup Report (Separate from existing Export — Section 11)
+  const handleExportDailyReport = async () => {
+    const today = todayDate;
+    const regionLabel = isAllRegionsFilter(filter.region) ? 'All Regions' : filter.region;
+    const projectLabel = isAllProjectsFilter(filter.project) ? 'All Projects' : filter.project;
+
+    try {
+      const dateUpdates = await dailyUpdatesDb.getDailyUpdatesByDate(today);
+      const orderingOptions = { resourceMaster };
+      const matchingUpdates = filterDailyUpdatesForScope(
+        dateUpdates,
+        {
+          date: today,
+          regionFilter: filter.region,
+          projectFilter: filter.project,
+        },
+        orderingOptions
+      );
+
+      if (matchingUpdates.length === 0) {
+        showToast(
+          `No daily updates found for ${regionLabel} / ${projectLabel} on ${today}. Enter updates in Standup Facilitator first.`
+        );
+        return;
+      }
+
+      const reportId = buildReportId(today, filter.region, filter.project);
+      const storedReport = await dailyUpdatesDb.getDailyReport(reportId);
+
+      // Require regeneration before exporting if updates were cleared/modified since the report was generated
+      if (
+        storedReport &&
+        isDailyReportOutdated(storedReport, matchingUpdates, {
+          date: today,
+          regionFilter: filter.region,
+          projectFilter: filter.project,
+        })
+      ) {
+        showToast(
+          "Today's generated report is outdated after daily update changes. Please regenerate before exporting."
+        );
+        setIsDailyReportOpen(true);
+        return;
+      }
+
+      // Prefer finalized/edited report content when up to date; otherwise generate directly from matching non-empty updates
+      const reportText =
+        storedReport?.finalizedReport?.trim() ||
+        generateOriginalReportText(
+          matchingUpdates,
+          {
+            date: today,
+            regionFilter: filter.region,
+            projectFilter: filter.project,
+          },
+          orderingOptions
+        );
+
+      const filename = exportReportToDocx(reportText, {
+        date: today,
+        regionFilter: filter.region,
+        projectFilter: filter.project,
+        reportVersion: storedReport?.reportVersion || undefined,
+        sourceMode: storedReport?.activeSourceMode || 'original',
+        finalizedAt: storedReport?.finalizedAt,
+      });
+
+      showToast(`Exported Daily Report: ${filename}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to export daily report.';
+      showToast(`Report export error: ${msg}`, 'error');
+    }
+  };
+
+  // Global Clear All Daily Updates for Today (across every resource, region, project, and General)
+  const handleClearAllTodayUpdates = useCallback(async (): Promise<{
+    success: boolean;
+    error?: string;
+  }> => {
+    try {
+      const { deletedUpdatesCount } = await dailyUpdatesDb.clearAllDailyUpdatesForDate(todayDate);
+      // Force immediate state refresh across Standup Facilitator and Daily Report Generator
+      setDailyUpdatesVersion((v) => v + 1);
+
+      if (deletedUpdatesCount > 0) {
+        showToast(
+          `Cleared all ${deletedUpdatesCount} daily update${deletedUpdatesCount === 1 ? '' : 's'} for ${todayDate}. Previous-day updates and report history remain unchanged.`,
+          'success'
+        );
+      } else {
+        showToast(
+          `No daily updates found for ${todayDate}. Previous-day updates and report history remain unchanged.`,
+          'success'
+        );
+      }
+      return { success: true };
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to clear today's daily updates from IndexedDB.";
+      showToast(`Clear All Updates failed: ${msg}`, 'error');
+      return { success: false, error: msg };
+    }
+  }, [todayDate, showToast]);
 
   // Connection success callback from modal
   const handleConnectionSuccess = (mgr: ManagerProfileDTO) => {
@@ -643,7 +770,11 @@ export default function App() {
                 onUpdateStatus={handleUpdateStatus}
                 onToggleReviewed={handleToggleReviewed}
                 onOpenStandupRunner={() => setIsStandupRunnerOpen(true)}
+                onOpenDailyUpdates={() => setIsDailyReportOpen(true)}
                 onExportCsv={handleExportCsv}
+                onExportDailyReport={handleExportDailyReport}
+                onClearAllTodayUpdates={handleClearAllTodayUpdates}
+                todayDate={todayDate}
                 diagnostics={queryDiagnostics}
               />
             )}
@@ -706,8 +837,19 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-neutral-900 border-2 border-[#FFCD11] text-white px-4 py-3 rounded-lg shadow-2xl flex items-center gap-2 text-xs font-mono animate-in fade-in slide-in-from-bottom-2">
-          <CheckCircle2 className="w-4 h-4 text-[#FFCD11] shrink-0" />
+        <div
+          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-lg shadow-2xl flex items-center gap-2 text-xs font-mono animate-in fade-in slide-in-from-bottom-2 ${
+            toastType === 'error'
+              ? 'bg-red-950 border-2 border-red-400 text-red-50'
+              : 'bg-neutral-900 border-2 border-[#FFCD11] text-white'
+          }`}
+          role={toastType === 'error' ? 'alert' : 'status'}
+        >
+          {toastType === 'error' ? (
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-[#FFCD11] shrink-0" />
+          )}
           <span>{toastMessage}</span>
         </div>
       )}
@@ -724,7 +866,11 @@ export default function App() {
       {/* Focused Standup Facilitator Runner Modal */}
       {isStandupRunnerOpen && (
         <StandupRunnerModal
+          key={`standup-${dailyUpdatesVersion}`}
           resources={resourceGroups}
+          resourceMaster={resourceMaster}
+          availableProjects={visibleProjects}
+          selectedRegion={filter.region}
           onClose={() => setIsStandupRunnerOpen(false)}
           onFinish={handleFinishStandup}
           onUpdateStatus={handleUpdateStatus}
@@ -732,6 +878,19 @@ export default function App() {
           onSelectStory={(story) => setSelectedStory(story)}
         />
       )}
+
+      {/* Daily Updates & Report Generator + 12-Month Report History Modal */}
+      <DailyReportModal
+        isOpen={isDailyReportOpen}
+        date={todayDate}
+        regionFilter={filter.region}
+        projectFilter={filter.project}
+        resourceMaster={resourceMaster}
+        refreshKey={dailyUpdatesVersion}
+        onClose={() => setIsDailyReportOpen(false)}
+        onNotify={showToast}
+        onOpenStandupFacilitator={() => setIsStandupRunnerOpen(true)}
+      />
 
       {/* Azure DevOps Connection & WIQL Settings Modal */}
       {isAdoConfigOpen && (

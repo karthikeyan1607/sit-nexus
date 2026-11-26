@@ -6,9 +6,9 @@
  * - Sprint 21: Oct 14, 2026 - Oct 27, 2026
  * - Sprint 22: Oct 28, 2026 - Nov 10, 2026
  * - Sprint 23: Nov 11, 2026 - Nov 24, 2026
- * - Sprint 24: Nov 25, 2026 - Dec 8, 2026
- * - Sprint 25: Dec 9, 2026 - Dec 22, 2026
- * - Sprint 26: Dec 23, 2026 - Jan 5, 2027
+ * - Sprint 24: Nov 25, 2026 - Dec 08, 2026
+ * - Sprint 25: Dec 09, 2026 - Dec 22, 2026
+ * - Sprint 26: Dec 23, 2026 - Jan 05, 2027
  */
 
 export const REQUIRED_AREA_PATHS = [
@@ -51,18 +51,18 @@ export const CENTRALIZED_ITERATION_PATHS: IterationOption[] = [
     isVerified: true,
   },
   {
-    value: 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 8)',
-    label: 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 8)',
+    value: 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 08)',
+    label: 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 08)',
     isVerified: true,
   },
   {
-    value: 'Cat Digital\\2026\\Sprint 25 (Dec 9 - Dec 22)',
-    label: 'Cat Digital\\2026\\Sprint 25 (Dec 9 - Dec 22)',
+    value: 'Cat Digital\\2026\\Sprint 25 (Dec 09 - Dec 22)',
+    label: 'Cat Digital\\2026\\Sprint 25 (Dec 09 - Dec 22)',
     isVerified: true,
   },
   {
-    value: 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 5)',
-    label: 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 5)',
+    value: 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 05)',
+    label: 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 05)',
     isVerified: true,
   },
 ];
@@ -101,15 +101,19 @@ export function normalizeIterationPath(path: string): string {
     return 'Cat Digital\\2026\\Sprint 23 (Nov 11 - Nov 24)';
   }
   if (path.includes('Sprint 24') && path.includes('Requires ADO confirmation')) {
-    return 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 8)';
+    return 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 08)';
   }
   if (path.includes('Sprint 25') && path.includes('Requires ADO confirmation')) {
-    return 'Cat Digital\\2026\\Sprint 25 (Dec 9 - Dec 22)';
+    return 'Cat Digital\\2026\\Sprint 25 (Dec 09 - Dec 22)';
   }
   if (path.includes('Sprint 26') && path.includes('Requires ADO confirmation')) {
-    return 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 5)';
+    return 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 05)';
   }
-  return path;
+  // Zero-pad single-digit days in parenthetical sprint date ranges (e.g., Dec 8 -> Dec 08, Jan 5 -> Jan 05)
+  return path.replace(/\(([A-Z][a-z]{2})\s+(\d{1,2})\s*-\s*([A-Z][a-z]{2})\s+(\d{1,2})\)/, (_, m1, d1, m2, d2) => {
+    const pad = (d: string) => d.padStart(2, '0');
+    return `(${m1} ${pad(d1)} - ${m2} ${pad(d2)})`;
+  });
 }
 
 

@@ -482,9 +482,9 @@ class DatabaseService {
       { id: 'sprint-21', name: 'Sprint 21 (Oct 14 - Oct 27)', path: 'Cat Digital\\2026\\Sprint 21 (Oct 14 - Oct 27)', startDate: '2026-10-14', endDate: '2026-10-27' },
       { id: 'sprint-22', name: 'Sprint 22 (Oct 28 - Nov 10)', path: 'Cat Digital\\2026\\Sprint 22 (Oct 28 - Nov 10)', startDate: '2026-10-28', endDate: '2026-11-10' },
       { id: 'sprint-23', name: 'Sprint 23 (Nov 11 - Nov 24)', path: 'Cat Digital\\2026\\Sprint 23 (Nov 11 - Nov 24)', startDate: '2026-11-11', endDate: '2026-11-24' },
-      { id: 'sprint-24', name: 'Sprint 24 (Nov 25 - Dec 8)', path: 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 8)', startDate: '2026-11-25', endDate: '2026-12-08' },
-      { id: 'sprint-25', name: 'Sprint 25 (Dec 9 - Dec 22)', path: 'Cat Digital\\2026\\Sprint 25 (Dec 9 - Dec 22)', startDate: '2026-12-09', endDate: '2026-12-22' },
-      { id: 'sprint-26', name: 'Sprint 26 (Dec 23 - Jan 5)', path: 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 5)', startDate: '2026-12-23', endDate: '2027-01-05' },
+      { id: 'sprint-24', name: 'Sprint 24 (Nov 25 - Dec 08)', path: 'Cat Digital\\2026\\Sprint 24 (Nov 25 - Dec 08)', startDate: '2026-11-25', endDate: '2026-12-08' },
+      { id: 'sprint-25', name: 'Sprint 25 (Dec 09 - Dec 22)', path: 'Cat Digital\\2026\\Sprint 25 (Dec 09 - Dec 22)', startDate: '2026-12-09', endDate: '2026-12-22' },
+      { id: 'sprint-26', name: 'Sprint 26 (Dec 23 - Jan 05)', path: 'Cat Digital\\2026\\Sprint 26 (Dec 23 - Jan 05)', startDate: '2026-12-23', endDate: '2027-01-05' },
     ];
   }
 

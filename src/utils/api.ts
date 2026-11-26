@@ -462,3 +462,37 @@ export async function getClosureHistoryApi(): Promise<{
   return handleResponse(res);
 }
 
+// ---------------------------------------------
+// Daily Updates AI Report Enhancement API
+// ---------------------------------------------
+
+export async function enhanceDailyReportApi(params: {
+  date: string;
+  regionFilter: string;
+  projectFilter: string;
+  priorityResourceIds?: string[];
+  priorityResourceEmails?: string[];
+  groupedUpdates: {
+    projectTag: string;
+    entries: {
+      resourceId?: string;
+      resourceName: string;
+      resourceEmail?: string;
+      region: string;
+      originalNote: string;
+    }[];
+  }[];
+}): Promise<{
+  success: boolean;
+  model: string;
+  enhancedReport: string;
+}> {
+  const res = await fetch(`${API_BASE}/daily-reports/enhance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return handleResponse(res);
+}
+
+

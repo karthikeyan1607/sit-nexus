@@ -22,7 +22,10 @@ import {
   Activity,
   Copy,
   Check,
-  Users
+  Users,
+  FileText,
+  FileDown,
+  Trash2
 } from 'lucide-react';
 import { 
   WorkItemStory, 
@@ -60,7 +63,11 @@ interface DashboardViewProps {
   onUpdateStatus: (storyId: number, newStatus: StoryStatus) => void;
   onToggleReviewed: (resourceName: string) => void;
   onOpenStandupRunner: () => void;
+  onOpenDailyUpdates?: () => void;
   onExportCsv: () => void;
+  onExportDailyReport?: () => void;
+  onClearAllTodayUpdates?: () => Promise<{ success: boolean; error?: string }>;
+  todayDate?: string;
   diagnostics?: any;
 }
 
@@ -84,7 +91,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onUpdateStatus,
   onToggleReviewed,
   onOpenStandupRunner,
+  onOpenDailyUpdates,
   onExportCsv,
+  onExportDailyReport,
+  onClearAllTodayUpdates,
+  todayDate,
   diagnostics,
 }) => {
   const [viewMode, setViewMode] = useState<'resource' | 'table'>('resource');
@@ -92,6 +103,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [copiedWiql, setCopiedWiql] = useState(false);
   const [isNoticeDismissed, setIsNoticeDismissed] = useState(false);
+  const [isClearAllDialogOpen, setIsClearAllDialogOpen] = useState(false);
+  const [isClearingAllUpdates, setIsClearingAllUpdates] = useState(false);
+  const [clearAllError, setClearAllError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isClearAllDialogOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isClearingAllUpdates) {
+        e.preventDefault();
+        setIsClearAllDialogOpen(false);
+        setClearAllError(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isClearAllDialogOpen, isClearingAllUpdates]);
+
+  const handleConfirmClearAll = async () => {
+    if (!onClearAllTodayUpdates) return;
+    setIsClearingAllUpdates(true);
+    setClearAllError(null);
+    try {
+      const result = await onClearAllTodayUpdates();
+      if (result.success) {
+        setIsClearAllDialogOpen(false);
+      } else {
+        setClearAllError(
+          result.error || "Failed to clear today's updates from IndexedDB. Please try again."
+        );
+      }
+    } catch (err: unknown) {
+      setClearAllError(
+        err instanceof Error
+          ? err.message
+          : "Failed to clear today's updates from IndexedDB. Please try again."
+      );
+    } finally {
+      setIsClearingAllUpdates(false);
+    }
+  };
 
   // Reset notice dismissal whenever a new query is executed or warnings change
   useEffect(() => {
@@ -392,10 +443,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* ------------------------------------------------ */}
       {/* 3. SEARCH & VIEW CONTROLS                        */}
       {/* ------------------------------------------------ */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white border border-[#E5E7EB] p-2.5 rounded-[10px] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-white border border-[#E5E7EB] p-2.5 rounded-[10px] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         
         {/* Search Field (Section 9) */}
-        <div className="relative flex-1 max-w-md">
+        <div className="relative flex-1 min-w-[200px] lg:max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#9CA3AF]" />
           <input
             type="text"
@@ -416,7 +467,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* View Toggle & Actions */}
-        <div className="flex items-center gap-2 self-end sm:self-center">
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
           
           {/* Standup Runner Facilitator - Primary CAT Yellow Action */}
           <button
@@ -427,6 +478,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Play className="w-3.5 h-3.5 fill-[#1C1C1C] text-[#1C1C1C]" />
             <span>Standup Facilitator</span>
           </button>
+
+          {/* Get Today's Updates (Daily Updates & Report Generator) */}
+          {onOpenDailyUpdates && (
+            <button
+              type="button"
+              onClick={onOpenDailyUpdates}
+              className="h-9 px-3.5 bg-[#1C1C1C] hover:bg-neutral-800 active:scale-[0.99] text-[#FFCC00] text-xs font-bold rounded-lg transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+              title="Generate, edit, AI-enhance, and browse Daily Updates reports for current Dashboard scope"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Get Today&apos;s Updates</span>
+            </button>
+          )}
 
           {/* Diagnostics Toggle - Secondary Control */}
           <button
@@ -472,7 +536,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          {/* Export */}
+          {/* Export (Existing CSV Export — unchanged) */}
           <button
             type="button"
             onClick={onExportCsv}
@@ -482,6 +546,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Export</span>
           </button>
+
+          {/* Export Report (Separate Daily Updates Report DOCX Export) */}
+          {onExportDailyReport && (
+            <button
+              type="button"
+              onClick={onExportDailyReport}
+              className="h-9 px-3 bg-white border border-[#FFCD11] hover:bg-[#FEF9C3]/60 rounded-lg text-xs font-bold text-[#1C1C1C] transition-colors flex items-center gap-1.5 cursor-pointer"
+              title="Export Daily Standup Report (.docx) for current Dashboard region & project filter"
+            >
+              <FileDown className="w-3.5 h-3.5 text-[#854D0E]" />
+              <span>Export Report</span>
+            </button>
+          )}
+
+          {/* Global Clear All Updates (Destructive Action for Today's Daily Updates) */}
+          {onClearAllTodayUpdates && (
+            <button
+              type="button"
+              onClick={() => {
+                setClearAllError(null);
+                setIsClearAllDialogOpen(true);
+              }}
+              disabled={isClearingAllUpdates}
+              className="h-9 px-3 bg-red-50 hover:bg-red-100 active:bg-red-200/70 disabled:opacity-50 disabled:cursor-not-allowed border border-red-200 rounded-lg text-xs font-semibold text-red-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+              title="Permanently clear all Daily Updates entered today across every resource, region, and project"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear All Updates</span>
+            </button>
+          )}
 
         </div>
 
@@ -829,6 +923,83 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Global Confirmation Dialog: Clear All Today's Updates */}
+      {isClearAllDialogOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="clear-all-updates-title"
+          aria-describedby="clear-all-updates-desc"
+        >
+          <div className="bg-white border border-[#E5E7EB] rounded-xl shadow-2xl max-w-md w-full p-5 flex flex-col gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center shrink-0 mt-0.5">
+                <AlertTriangle className="w-5 h-5 text-red-600" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3
+                  id="clear-all-updates-title"
+                  className="text-sm font-bold text-[#111827]"
+                >
+                  Clear All Today&apos;s Updates?
+                </h3>
+                <p
+                  id="clear-all-updates-desc"
+                  className="text-xs text-[#4B5563] mt-1.5 leading-relaxed"
+                >
+                  This action will permanently clear all Daily Updates entered today across every
+                  resource, region, and project. Previous-day updates and finalized report history
+                  will remain unchanged.
+                </p>
+                {todayDate && (
+                  <div className="mt-2.5 text-[11px] font-mono text-[#6B7280] bg-[#F9FAFB] border border-[#E5E7EB] rounded-lg px-2.5 py-1.5">
+                    Target Date: {todayDate} · Scope: All Regions, Resources &amp; Projects (including General)
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {clearAllError && (
+              <div
+                className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800 flex items-start gap-2"
+                role="alert"
+              >
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{clearAllError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F1F3F5]">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsClearAllDialogOpen(false);
+                  setClearAllError(null);
+                }}
+                disabled={isClearingAllUpdates}
+                className="px-3.5 py-1.5 bg-white border border-[#D1D5DB] hover:bg-[#F9FAFB] disabled:opacity-50 text-[#374151] text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmClearAll()}
+                disabled={isClearingAllUpdates}
+                className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                {isClearingAllUpdates ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>{isClearingAllUpdates ? 'Clearing...' : 'Clear All Updates'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

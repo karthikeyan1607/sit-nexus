@@ -139,3 +139,6 @@ export interface SprintClosurePreview {
   totalStoryPoints: number;
   stories: (WorkItemStory & { targetStatus: StoryStatus })[];
 }
+
+export * from './dailyUpdates';
+
