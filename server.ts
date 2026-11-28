@@ -1,14 +1,17 @@
+
 import { fileURLToPath } from 'url';
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import dotenv from 'dotenv';
+
 import authRoutes from './server/routes/auth';
 import connectionRoutes from './server/routes/connection';
 import resourceRoutes from './server/routes/resources';
 import projectRoutes from './server/routes/projects';
 import queryRoutes from './server/routes/query';
-import { db } from './server/db';
+import dailyReportRoutes from './server/routes/dailyReports';
 
+import { db } from './server/db';
 
 dotenv.config();
 
@@ -34,17 +37,32 @@ app.use('/api/resources', resourceRoutes);
 app.use('/api/projects', projectRoutes);
 app.use('/api/query', queryRoutes);
 
-// Direct Specification Endpoints (Section 17: /api/sprints, /api/area-paths, /api/audit, /api/sprint-close)
+// Daily Reports API - Original Report / AI Enhancement
+app.use('/api/daily-reports', dailyReportRoutes);
+
+// Direct Specification Endpoints
+// Section 17: /api/sprints, /api/area-paths, /api/audit, /api/sprint-close
+
 app.use('/api/sprints', (req: Request, res: Response) => {
-  res.json({ success: true, sprints: db.getAvailableSprints() });
+  res.json({
+    success: true,
+    sprints: db.getAvailableSprints(),
+  });
 });
 
 app.use('/api/area-paths', (req: Request, res: Response) => {
-  res.json({ success: true, areaPaths: db.getAvailableAreaPaths() });
+  res.json({
+    success: true,
+    areaPaths: db.getAvailableAreaPaths(),
+  });
 });
 
 app.use('/api/audit', (req: Request, res: Response) => {
-  res.json({ success: true, history: db.getClosureAuditLog(), data: db.getClosureAuditLog() });
+  res.json({
+    success: true,
+    history: db.getClosureAuditLog(),
+    data: db.getClosureAuditLog(),
+  });
 });
 
 app.use('/api/sprint-close', queryRoutes);
@@ -59,29 +77,39 @@ app.get('/api/health', (req: Request, res: Response) => {
   });
 });
 
-// Safe Error Handling Middleware (Never exposes internal keys or tokens)
-app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
-  console.error('[API Error]:', err.message);
-  res.status(500).json({
-    error: err.message || 'An internal enterprise server error occurred.',
-    timestamp: new Date().toISOString(),
-  });
-});
+// Safe Error Handling Middleware
+// Never exposes internal keys or tokens
+app.use(
+  (err: Error, req: Request, res: Response, next: NextFunction) => {
+    console.error('[API Error]:', err.message);
+
+    res.status(500).json({
+      error: err.message || 'An internal enterprise server error occurred.',
+      timestamp: new Date().toISOString(),
+    });
+  }
+);
 
 // Dev vs Production static handling
 async function startServer() {
   if (!isProduction) {
     // Mount Vite middlewares in development
     const { createServer: createViteServer } = await import('vite');
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+      },
       appType: 'spa',
     });
+
     app.use(vite.middlewares);
   } else {
     // Serve static files in production
     const distPath = path.resolve(process.cwd(), 'dist');
+
     app.use(express.static(distPath));
+
     app.get('*', (req: Request, res: Response) => {
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
