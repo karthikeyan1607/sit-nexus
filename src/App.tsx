@@ -21,6 +21,7 @@ import {
   deleteProjectApi,
   restoreAllProjectsApi,
   executeSprintQueryApi,
+  fetchStoryChildTasksApi,
   updateStoryApi,
   getAreaPathsApi,
   getSprintsApi,
@@ -62,6 +63,7 @@ import {
 } from './utils/dailyUpdates';
 import { useLocalCalendarDate } from './utils/useLocalCalendarDate';
 import { exportReportToDocx } from './utils/reportExport';
+import { evaluateStorySearchMatch, filterResourcesWithSearch } from './utils/childTasks';
 
 export default function App() {
   // Live local calendar date (YYYY-MM-DD), automatically updates across midnight / tab wake
@@ -261,7 +263,10 @@ export default function App() {
   }, [projectConfigs]);
 
   // Execute Query via Backend Query Engine
-  const runBackendQuery = async (currentFilter: { region: string; project: string; sprint?: string; iterationPath?: string; areaPath?: string }) => {
+  const runBackendQuery = async (
+    currentFilter: { region: string; project: string; sprint?: string; iterationPath?: string; areaPath?: string },
+    options?: { forceRefresh?: boolean }
+  ) => {
     setIsQuerying(true);
     const start = performance.now();
 
@@ -272,6 +277,7 @@ export default function App() {
         sprint: currentFilter.sprint || filter.sprint,
         iterationPath: currentFilter.iterationPath || filter.iterationPath,
         areaPath: currentFilter.areaPath || filter.areaPath,
+        forceRefresh: Boolean(options?.forceRefresh),
       });
 
       setStories(response.stories);
@@ -327,10 +333,73 @@ export default function App() {
   };
 
   const handleRunQuery = () => {
-    runBackendQuery(filter);
+    // Explicit query refresh invalidates cached child Task data so fresh Azure DevOps states are fetched
+    runBackendQuery(filter, { forceRefresh: true });
   };
 
-  // Filter client-side search & status on top of current query (Sections 3, 7, 8)
+  // Retry/refresh child Tasks for a specific User Story on demand without modifying parent story state or points
+  const handleRetryChildTasks = useCallback(async (storyId: number) => {
+    setStories((prev) =>
+      prev.map((s) =>
+        s.id === storyId ? { ...s, childTasksStatus: 'loading', childTasksError: undefined } : s
+      )
+    );
+    setResourceGroups((prev) =>
+      prev.map((g) => ({
+        ...g,
+        stories: g.stories.map((s) =>
+          s.id === storyId ? { ...s, childTasksStatus: 'loading', childTasksError: undefined } : s
+        ),
+      }))
+    );
+
+    try {
+      const res = await fetchStoryChildTasksApi([storyId], true);
+      const key = String(storyId);
+      const tasks = res.childTasksByStoryId?.[key] ?? [];
+      const status = res.statusByStoryId?.[key] ?? 'loaded';
+      const errMsg = res.errorByStoryId?.[key];
+
+      setStories((prev) =>
+        prev.map((s) =>
+          s.id === storyId
+            ? { ...s, childTasks: tasks, childTasksStatus: status, childTasksError: errMsg }
+            : s
+        )
+      );
+      setResourceGroups((prev) =>
+        prev.map((g) => ({
+          ...g,
+          stories: g.stories.map((s) =>
+            s.id === storyId
+              ? { ...s, childTasks: tasks, childTasksStatus: status, childTasksError: errMsg }
+              : s
+          ),
+        }))
+      );
+    } catch {
+      const fallbackError = 'Unable to retrieve child Tasks from Azure DevOps. Please refresh the query.';
+      setStories((prev) =>
+        prev.map((s) =>
+          s.id === storyId
+            ? { ...s, childTasksStatus: 'error', childTasksError: fallbackError }
+            : s
+        )
+      );
+      setResourceGroups((prev) =>
+        prev.map((g) => ({
+          ...g,
+          stories: g.stories.map((s) =>
+            s.id === storyId
+              ? { ...s, childTasksStatus: 'error', childTasksError: fallbackError }
+              : s
+          ),
+        }))
+      );
+    }
+  }, []);
+
+  // Filter client-side search & status on top of current query (includes child Task ID & title matching)
   const displayStories = useMemo(() => {
     return (stories || []).filter((story) => {
       if (!story) return false;
@@ -338,20 +407,20 @@ export default function App() {
         return false;
       }
       if (filter.searchQuery.trim()) {
-        const q = normalize(filter.searchQuery);
-        const matchesId = normalize(story.id).includes(q);
-        const matchesTitle = normalize(story.title).includes(q);
-        const matchesAssignee = normalize(story.assignedTo).includes(q);
-        const matchesTag = normalize(story.tag).includes(q);
-        const matchesNotes = normalize(story.standupNotes).includes(q);
-        const matchesProject = normalize(story.project).includes(q);
-        if (!matchesId && !matchesTitle && !matchesAssignee && !matchesTag && !matchesNotes && !matchesProject) {
+        const match = evaluateStorySearchMatch(story, filter.searchQuery);
+        if (!match.matchesStory && !match.matchesChildTask) {
           return false;
         }
       }
       return true;
     });
   }, [stories, filter.statusFilter, filter.searchQuery]);
+
+  // Filter Resource View groups cleanly & identify parent stories to auto-expand when a child Task matches search
+  const filteredResourceState = useMemo(
+    () => filterResourcesWithSearch(resourceGroups, filter.statusFilter, filter.searchQuery),
+    [resourceGroups, filter.statusFilter, filter.searchQuery]
+  );
 
   // Update story status via Backend API
   const handleUpdateStatus = async (storyId: number, newStatus: StoryStatus) => {
@@ -757,7 +826,7 @@ export default function App() {
                 availableAreaPaths={availableAreaPaths}
                 availableIterationPaths={availableIterationPaths}
                 warnings={queryWarnings}
-                resources={resourceGroups}
+                resources={filteredResourceState.resources}
                 stories={displayStories}
                 summary={{
                   totalResources: summaryMetrics.totalResources,
@@ -776,6 +845,9 @@ export default function App() {
                 onClearAllTodayUpdates={handleClearAllTodayUpdates}
                 todayDate={todayDate}
                 diagnostics={queryDiagnostics}
+                autoExpandedStoryIds={filteredResourceState.autoExpandedStoryIds}
+                matchingTaskIdsByStory={filteredResourceState.matchingTaskIdsByStory}
+                onRetryChildTasks={handleRetryChildTasks}
               />
             )}
 
@@ -876,6 +948,7 @@ export default function App() {
           onUpdateStatus={handleUpdateStatus}
           onToggleReviewed={handleToggleReviewed}
           onSelectStory={(story) => setSelectedStory(story)}
+          onRetryChildTasks={handleRetryChildTasks}
         />
       )}
 

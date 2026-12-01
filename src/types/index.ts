@@ -31,6 +31,18 @@ export interface ProjectTagConfig {
   color?: string;
 }
 
+export interface ChildTask {
+  id: number;
+  parentStoryId: number;
+  title: string;
+  state: string;
+  workItemType: 'Task';
+  assignedTo?: string;
+  lastUpdatedDate?: string;
+}
+
+export type ChildTasksLoadState = 'idle' | 'loading' | 'loaded' | 'error';
+
 export interface WorkItemStory {
   id: number;
   title: string;
@@ -49,6 +61,9 @@ export interface WorkItemStory {
   isReviewedToday?: boolean;
   blockedReason?: string;
   priority: 'P1' | 'P2' | 'P3' | 'P4';
+  childTasks?: ChildTask[];
+  childTasksStatus?: ChildTasksLoadState;
+  childTasksError?: string;
 }
 
 export interface ResourceGroup {

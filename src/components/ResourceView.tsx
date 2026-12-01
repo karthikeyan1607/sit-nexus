@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   CheckCircle2, 
   CircleDashed, 
@@ -12,6 +12,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { ResourceGroup, WorkItemStory, StoryStatus } from '../types';
+import { ChildTasksPanel, ChildTasksToggleButton } from './ChildTasksSection';
 
 interface ResourceViewProps {
   resources: ResourceGroup[];
@@ -19,6 +20,7 @@ interface ResourceViewProps {
   onUpdateStatus: (storyId: number, newStatus: StoryStatus) => void;
   onToggleReviewed: (resourceName: string) => void;
   onAddQuickNote: (story: WorkItemStory) => void;
+  onRetryChildTasks?: (storyId: number) => void;
 }
 
 export const ResourceView: React.FC<ResourceViewProps> = ({
@@ -27,7 +29,16 @@ export const ResourceView: React.FC<ResourceViewProps> = ({
   onUpdateStatus,
   onToggleReviewed,
   onAddQuickNote,
+  onRetryChildTasks,
 }) => {
+  const [expandedStories, setExpandedStories] = useState<Record<number, boolean>>({});
+
+  const toggleStoryExpanded = (storyId: number) => {
+    setExpandedStories((prev) => ({
+      ...prev,
+      [storyId]: !prev[storyId],
+    }));
+  };
   if (resources.length === 0) {
     return (
       <div className="bg-white border border-[#E5E7EB] rounded-lg p-12 text-center shadow-xs flex flex-col items-center max-w-lg mx-auto my-6">
@@ -144,6 +155,12 @@ export const ResourceView: React.FC<ResourceViewProps> = ({
                 </div>
 
                 {res.stories.map((story) => {
+                  const isStoryExpanded = Boolean(expandedStories[story.id]);
+                  const hasChildTasksOrState =
+                    (story.childTasks && story.childTasks.length > 0) ||
+                    story.childTasksStatus === 'loading' ||
+                    story.childTasksStatus === 'error';
+
                   return (
                     <div 
                       key={story.id}
@@ -152,7 +169,7 @@ export const ResourceView: React.FC<ResourceViewProps> = ({
                       <div className="flex items-start justify-between gap-3">
                         {/* Title and ID */}
                         <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-1">
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
                             <button
                               type="button"
                               onClick={() => onSelectStory(story)}
@@ -183,6 +200,18 @@ export const ResourceView: React.FC<ResourceViewProps> = ({
                                   HIGH P1
                                 </span>
                               </>
+                            )}
+
+                            {hasChildTasksOrState && (
+                              <ChildTasksToggleButton
+                                storyId={story.id}
+                                childTasks={story.childTasks}
+                                status={story.childTasksStatus}
+                                isExpanded={isStoryExpanded}
+                                onToggle={() => toggleStoryExpanded(story.id)}
+                                variant="dark"
+                                compact={true}
+                              />
                             )}
                           </div>
 
@@ -230,6 +259,17 @@ export const ResourceView: React.FC<ResourceViewProps> = ({
                           </span>
                         </div>
                       </div>
+
+                      {isStoryExpanded && hasChildTasksOrState && (
+                        <ChildTasksPanel
+                          storyId={story.id}
+                          childTasks={story.childTasks}
+                          status={story.childTasksStatus}
+                          errorMessage={story.childTasksError}
+                          onRetry={onRetryChildTasks}
+                          variant="dark"
+                        />
+                      )}
 
                       {/* Standup Notes or Blocker alerts if present */}
                       {(story.standupNotes || story.blockedReason) && (

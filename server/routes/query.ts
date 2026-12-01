@@ -4,6 +4,7 @@ import { adoService, QueryExecutionInput } from '../adoService';
 import { StateTransitionService } from '../services/stateTransition';
 import { IdentityMatcher, NormalizedResourceIdentity } from '../services/identityMatcher';
 import { normalize, parseTags, matchesProjectTag } from '../services/normalize';
+import { childTaskService } from '../services/childTaskService';
 
 import { AzureClient, IterationService } from '../../backend/src/integrations/azureDevOps';
 
@@ -60,7 +61,7 @@ router.get('/area-paths', (req: Request, res: Response) => {
 
 // POST /api/query - Execute Azure DevOps sprint query
 router.post('/', async (req: Request, res: Response) => {
-  const { region, project, projectTag, sprint, iterationPath, areaPath } = req.body;
+  const { region, project, projectTag, sprint, iterationPath, areaPath, forceRefresh } = req.body;
 
   const targetProjectTag = String(projectTag || project || 'All Projects').trim();
   const targetRegion = String(region || 'All').trim();
@@ -75,6 +76,7 @@ router.post('/', async (req: Request, res: Response) => {
     sprint: targetSprint,
     iterationPath: iterationPath || undefined,
     areaPath: areaPath || activeManager.areaPath || 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+    forceRefresh: Boolean(forceRefresh),
   };
 
   const org = String(activeManager.organization || 'cat-digital').trim();
@@ -288,6 +290,79 @@ router.patch('/stories/:id', (req: Request, res: Response) => {
     success: true,
     message: `Story #${id} updated in Azure DevOps backlog.`,
     story: updated,
+  });
+});
+
+// POST /api/query/stories/child-tasks - Batch retrieve/refresh child Tasks for specific User Story IDs
+router.post('/stories/child-tasks', async (req: Request, res: Response) => {
+  const { storyIds, forceRefresh = true } = req.body || {};
+  const normalizedIds = Array.isArray(storyIds)
+    ? Array.from(
+        new Set(
+          storyIds
+            .map((id: unknown) => Number(id))
+            .filter((id: number) => Number.isInteger(id) && id > 0)
+        )
+      ).slice(0, 500)
+    : [];
+
+  if (normalizedIds.length === 0) {
+    return res.json({
+      success: true,
+      childTasksByStoryId: {},
+      statusByStoryId: {},
+      errorByStoryId: {},
+    });
+  }
+
+  const pat =
+    (req.headers['x-ado-pat'] as string) ||
+    (req.headers['authorization']
+      ? req.headers['authorization'].replace(/^Bearer\s+/i, '')
+      : '');
+
+  if (!pat || !pat.trim()) {
+    return res.status(401).json({
+      success: false,
+      error: {
+        code: 'AZURE_DEVOPS_NOT_CONNECTED',
+        message: 'Azure DevOps Personal Access Token (PAT) is required to retrieve child Tasks.',
+        statusCode: 401,
+      },
+    });
+  }
+
+  const activeManager = db.getActiveManager();
+  const org = String(activeManager.organization || 'cat-digital').trim();
+  const proj = String(activeManager.project || 'Cat Digital').trim();
+
+  const result = await childTaskService.fetchChildTasksForStoryIds(normalizedIds, {
+    organization: org,
+    project: proj,
+    pat: pat.trim(),
+    forceRefresh: Boolean(forceRefresh),
+  });
+
+  const childTasksByStoryId: Record<string, unknown[]> = {};
+  const statusByStoryId: Record<string, string> = {};
+  const errorByStoryId: Record<string, string> = {};
+
+  for (const id of normalizedIds) {
+    const key = String(id);
+    childTasksByStoryId[key] = result.tasksByStoryId.get(id) ?? [];
+    statusByStoryId[key] = result.statusByStoryId.get(id) ?? 'loaded';
+    const err = result.errorByStoryId.get(id);
+    if (err) {
+      errorByStoryId[key] = err;
+    }
+  }
+
+  return res.json({
+    success: true,
+    childTasksByStoryId,
+    statusByStoryId,
+    errorByStoryId,
+    metrics: result.metrics,
   });
 });
 

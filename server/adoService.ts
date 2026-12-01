@@ -1,6 +1,7 @@
 import { StoredStory, StoredResource, StoredClosureAudit, StoredClosureAuditDetail, db } from './db';
 import { IdentityMatcher, NormalizedResourceIdentity } from './services/identityMatcher';
 import { normalize, parseTags, matchesProjectTag, normalizeAdoStory } from './services/normalize';
+import { childTaskService } from './services/childTaskService';
 import { AzureClient, WorkItemService } from '../backend/src/integrations/azureDevOps';
 
 export interface ValidateConnectionResult {
@@ -21,6 +22,7 @@ export interface QueryExecutionInput {
   sprint?: string;
   iterationPath?: string;
   areaPath?: string;
+  forceRefresh?: boolean;
 }
 
 export interface ProcessedResourceWorkload {
@@ -62,6 +64,9 @@ export interface QueryDiagnostics {
     testCUnder?: number;
     testDUnder?: number;
   };
+  childTasksRetrievedCount?: number;
+  childTaskBatchRequests?: number;
+  childTaskErrorsCount?: number;
   notes?: string;
 }
 
@@ -650,9 +655,34 @@ ORDER BY [System.Id] DESC`;
       }
     });
 
+    // 6b. Batch-retrieve actual Azure DevOps linked child Tasks (Hierarchy-Forward)
+    // Isolated from parent query: any Task retrieval failure never hides or breaks parent User Stories.
+    let enrichedStories: StoredStory[] = matchedStories;
+    let childTaskMetrics = {
+      totalTasks: 0,
+      batchRequests: 0,
+      cacheHits: 0,
+      errorStoryCount: 0,
+    };
+
+    if (matchedStories.length > 0) {
+      const childEnrichment = await childTaskService.enrichStoriesWithChildTasks(
+        matchedStories,
+        {
+          organization: org,
+          project: proj,
+          pat,
+          forceRefresh: Boolean(params.forceRefresh),
+        },
+        workItemService
+      );
+      enrichedStories = childEnrichment.stories;
+      childTaskMetrics = childEnrichment.metrics;
+    }
+
     // 7. Group stories by resource (Section 24)
     const resourceMap = new Map<string, ProcessedResourceWorkload>();
-    matchedStories.forEach((story) => {
+    enrichedStories.forEach((story) => {
       const existing = resourceMap.get(story.assignedTo);
       if (!existing) {
         resourceMap.set(story.assignedTo, {
@@ -686,17 +716,17 @@ ORDER BY [System.Id] DESC`;
       return a.name.localeCompare(b.name);
     });
 
-    // 8. Summary metrics (Section 27)
+    // 8. Summary metrics (Section 27) — strictly parent User Story points only (never includes child Tasks)
     const totalResources = resources.length;
-    const totalStories = matchedStories.length;
-    const totalStoryPoints = matchedStories.reduce((acc, s) => acc + (s.storyPoints || 0), 0);
-    const activePoints = matchedStories
+    const totalStories = enrichedStories.length;
+    const totalStoryPoints = enrichedStories.reduce((acc, s) => acc + (s.storyPoints || 0), 0);
+    const activePoints = enrichedStories
       .filter((s) => s.status === 'Active')
       .reduce((acc, s) => acc + (s.storyPoints || 0), 0);
-    const completedPoints = matchedStories
+    const completedPoints = enrichedStories
       .filter((s) => s.status === 'Resolved' || s.status === 'Closed')
       .reduce((acc, s) => acc + (s.storyPoints || 0), 0);
-    const blockedCount = matchedStories.filter(
+    const blockedCount = enrichedStories.filter(
       (s) => s.status === 'Blocked' || Boolean(s.blockedReason)
     ).length;
 
@@ -718,14 +748,17 @@ ORDER BY [System.Id] DESC`;
       workItemIds: workItemIds.slice(0, 50),
       retrievedWorkItemsCount: rawItems.length,
       matchedResourceCount,
-      finalStoryCount: matchedStories.length,
+      finalStoryCount: enrichedStories.length,
       filterIsolation,
+      childTasksRetrievedCount: childTaskMetrics.totalTasks,
+      childTaskBatchRequests: childTaskMetrics.batchRequests,
+      childTaskErrorsCount: childTaskMetrics.errorStoryCount,
       notes: usedUnderFallback ? 'Area Path matched using hierarchy (UNDER)' : undefined,
     };
 
     return {
       wiql,
-      stories: matchedStories,
+      stories: enrichedStories,
       resources,
       summary: {
         totalResources,

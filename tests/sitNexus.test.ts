@@ -1471,6 +1471,793 @@ async function runTestSuite() {
     'DAILY 11h: Exported DOCX and PDF preserve priority project/resource ordering with single header and no PROJECT: prefix'
   );
 
+  // ====================================================
+  // AZURE DEVOPS EXPANDABLE CHILD TASKS TESTS (Section 14)
+  // ====================================================
+  const {
+    ChildTaskService,
+    HIERARCHY_FORWARD_REL,
+    HIERARCHY_REVERSE_REL,
+    CHILD_TASK_RETRIEVAL_ERROR_MESSAGE,
+    extractWorkItemIdFromRelationUrl,
+    extractChildIdsFromRelations,
+    validateParentChildRelation,
+  } = await import('../server/services/childTaskService');
+  const {
+    evaluateStorySearchMatch,
+    filterResourcesWithSearch,
+    buildStandupResourceKey,
+    INITIAL_STANDUP_COLLAPSE_STATE,
+    isStandupStoryExpanded,
+    toggleStandupStoryExpanded,
+  } = await import('../src/utils/childTasks');
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { DashboardView } = await import('../src/components/DashboardView');
+  const {
+    ChildTasksToggleButton,
+    ChildTasksPanel,
+    CHILD_TASKS_EMPTY_MESSAGE,
+    CHILD_TASKS_LOADING_MESSAGE,
+    CHILD_TASKS_ERROR_MESSAGE,
+  } = await import('../src/components/ChildTasksSection');
+
+  const makeAdoUrl = (id: number) => `https://dev.azure.com/cat-digital/Cat%20Digital/_apis/wit/workItems/${id}`;
+
+  // Build realistic Azure DevOps work items & relations dataset (used only inside test harness fetcher)
+  const adoWorkItemsFixture = new Map<number, any>([
+    // Story #257 with 3 child Tasks (Active, Closed, Active) + 1 unrelated Bug + 1 Related Task (must NOT be included) + 1 deleted Task #9999999
+    [257, {
+      id: 257,
+      rev: 5,
+      url: makeAdoUrl(257),
+      fields: {
+        'System.Id': 257,
+        'System.WorkItemType': 'User Story',
+        'System.Title': 'SIT Validation - UI/E2E validation - ONE Site Release 2.1 CM Repair models expansion',
+        'System.State': 'Active',
+        'Microsoft.VSTS.Scheduling.StoryPoints': 2,
+        'System.IterationPath': 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+        'System.AreaPath': 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+        'System.ChangedDate': '2026-11-30T10:00:00Z',
+      },
+      relations: [
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430845) },
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430819) },
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430829) },
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430900) }, // Bug (must be excluded)
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430901) }, // Task reparented to #258 (must be rejected)
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(9999999) }, // Deleted/inaccessible Task (omitted by ADO)
+        { rel: 'System.LinkTypes.Related', url: makeAdoUrl(3430902) }, // Related link (NOT Hierarchy-Forward -> excluded)
+      ],
+    }],
+    // Story #258 with 1 child Task assigned to a DIFFERENT resource and custom states
+    [258, {
+      id: 258,
+      rev: 2,
+      url: makeAdoUrl(258),
+      fields: {
+        'System.Id': 258,
+        'System.WorkItemType': 'User Story',
+        'System.Title': 'Admin Tool Role Matrix API Regression',
+        'System.State': 'New',
+        'Microsoft.VSTS.Scheduling.StoryPoints': 5,
+        'System.IterationPath': 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+        'System.AreaPath': 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+        'System.ChangedDate': '2026-11-30T10:00:00Z',
+      },
+      relations: [
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430901) },
+      ],
+    }],
+    // Story #259 with 0 child Tasks
+    [259, {
+      id: 259,
+      rev: 1,
+      url: makeAdoUrl(259),
+      fields: {
+        'System.Id': 259,
+        'System.WorkItemType': 'User Story',
+        'System.Title': 'Smoke Checklist Documentation Update',
+        'System.State': 'Resolved',
+        'Microsoft.VSTS.Scheduling.StoryPoints': 1,
+        'System.IterationPath': 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+        'System.AreaPath': 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+        'System.ChangedDate': '2026-11-30T10:00:00Z',
+      },
+      relations: [],
+    }],
+    // Story #260 with Tasks across diverse verbatim ADO states (New, In Progress, Removed)
+    [260, {
+      id: 260,
+      rev: 3,
+      url: makeAdoUrl(260),
+      fields: {
+        'System.Id': 260,
+        'System.WorkItemType': 'User Story',
+        'System.Title': 'Multi-State Task Visibility Story',
+        'System.State': 'Active',
+        'Microsoft.VSTS.Scheduling.StoryPoints': 3,
+        'System.IterationPath': 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+        'System.AreaPath': 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+        'System.ChangedDate': '2026-11-30T10:00:00Z',
+      },
+      relations: [
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430950) },
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430951) },
+        { rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(3430952) },
+      ],
+    }],
+    // Child Tasks for #257
+    [3430819, {
+      id: 3430819,
+      rev: 1,
+      url: makeAdoUrl(3430819),
+      fields: {
+        'System.Id': 3430819,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 257,
+        'System.Title': 'Validating UI Tailpipe Out NOx Sensor',
+        'System.State': 'Active',
+        'System.AssignedTo': { displayName: 'Karthikeyan R', uniqueName: 'karthikeyan.r@cat.com' },
+        'System.ChangedDate': '2026-11-30T11:00:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(257) }],
+    }],
+    [3430829, {
+      id: 3430829,
+      rev: 2,
+      url: makeAdoUrl(3430829),
+      fields: {
+        'System.Id': 3430829,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 257,
+        'System.Title': 'Validating CM Repair new component Translation',
+        'System.State': 'Closed',
+        'System.AssignedTo': { displayName: 'Abhishek A', uniqueName: 'abhishek.a@cat.com' },
+        'System.ChangedDate': '2026-11-30T11:05:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(257) }],
+    }],
+    [3430845, {
+      id: 3430845,
+      rev: 1,
+      url: makeAdoUrl(3430845),
+      fields: {
+        'System.Id': 3430845,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 257,
+        'System.Title': 'Validating Inspection v2',
+        'System.State': 'Active',
+        'System.AssignedTo': { displayName: 'Karthikeyan R', uniqueName: 'karthikeyan.r@cat.com' },
+        'System.ChangedDate': '2026-11-30T11:10:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(257) }],
+    }],
+    // Non-Task child item (Bug) under #257 -> must be excluded
+    [3430900, {
+      id: 3430900,
+      rev: 1,
+      url: makeAdoUrl(3430900),
+      fields: {
+        'System.Id': 3430900,
+        'System.WorkItemType': 'Bug',
+        'System.Parent': 257,
+        'System.Title': 'Defect on NOx tooltip alignment',
+        'System.State': 'Active',
+        'System.ChangedDate': '2026-11-30T11:12:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(257) }],
+    }],
+    // Task truly parented to #258 (assigned to a DIFFERENT resource: Yevhen K, while story #258 belongs to Karthikeyan R)
+    [3430901, {
+      id: 3430901,
+      rev: 1,
+      url: makeAdoUrl(3430901),
+      fields: {
+        'System.Id': 3430901,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 258,
+        'System.Title': 'Cross-Resource Role Matrix Verification Task',
+        'System.State': 'Active',
+        'System.AssignedTo': { displayName: 'Yevhen K', uniqueName: 'yevhen.k@cat.com' },
+        'System.ChangedDate': '2026-11-30T11:15:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(258) }],
+    }],
+    // Related Task (NOT Hierarchy-Forward)
+    [3430902, {
+      id: 3430902,
+      rev: 1,
+      url: makeAdoUrl(3430902),
+      fields: {
+        'System.Id': 3430902,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 999,
+        'System.Title': 'Unrelated Peer Task Linked via Related',
+        'System.State': 'New',
+        'System.ChangedDate': '2026-11-30T11:20:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(999) }],
+    }],
+    // Diverse verbatim states for #260
+    [3430950, {
+      id: 3430950,
+      rev: 1,
+      url: makeAdoUrl(3430950),
+      fields: {
+        'System.Id': 3430950,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 260,
+        'System.Title': 'Task in New state',
+        'System.State': 'New',
+        'System.ChangedDate': '2026-11-30T11:21:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(260) }],
+    }],
+    [3430951, {
+      id: 3430951,
+      rev: 1,
+      url: makeAdoUrl(3430951),
+      fields: {
+        'System.Id': 3430951,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 260,
+        'System.Title': 'Task in In Progress state',
+        'System.State': 'In Progress',
+        'System.ChangedDate': '2026-11-30T11:22:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(260) }],
+    }],
+    [3430952, {
+      id: 3430952,
+      rev: 1,
+      url: makeAdoUrl(3430952),
+      fields: {
+        'System.Id': 3430952,
+        'System.WorkItemType': 'Task',
+        'System.Parent': 260,
+        'System.Title': 'Task in Removed state',
+        'System.State': 'Removed',
+        'System.ChangedDate': '2026-11-30T11:23:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(260) }],
+    }],
+  ]);
+
+  let batchCallsRecorded: number[][] = [];
+  const createFixtureFetcher = (sourceMap: Map<number, any>, failIds: Set<number> = new Set()) => ({
+    async getWorkItemsWithRelationsBatch(ids: number[], _pat: string, chunkSize = 100) {
+      const items: any[] = [];
+      const failedIds: number[] = [];
+      const errors: string[] = [];
+      let batchRequestCount = 0;
+
+      for (let i = 0; i < ids.length; i += chunkSize) {
+        const chunk = ids.slice(i, i + chunkSize);
+        batchCallsRecorded.push(chunk);
+        batchRequestCount++;
+        if (chunk.some((id) => failIds.has(id))) {
+          failedIds.push(...chunk);
+          errors.push('Simulated Azure DevOps batch error');
+          continue;
+        }
+        for (const id of chunk) {
+          const found = sourceMap.get(id);
+          if (found) items.push(found);
+          // Missing IDs are omitted just like ADO errorPolicy=Omit
+        }
+      }
+      return { items, failedIds, batchRequestCount, errors };
+    },
+  });
+
+  const testChildSvc = new ChildTaskService(60_000);
+  const parentStoriesFixture: any[] = [
+    {
+      id: 257,
+      title: 'SIT Validation - UI/E2E validation - ONE Site Release 2.1 CM Repair models expansion',
+      assignedTo: 'Karthikeyan R',
+      resourceEmail: 'karthikeyan.r@cat.com',
+      region: 'India',
+      project: 'One Site',
+      sprint: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+      status: 'Active',
+      storyPoints: 2,
+      tag: 'One Site',
+      tags: ['one site'],
+      lastUpdatedDate: '2026-11-30',
+      priority: 'P2',
+    },
+    {
+      id: 258,
+      title: 'Admin Tool Role Matrix API Regression',
+      assignedTo: 'Karthikeyan R',
+      resourceEmail: 'karthikeyan.r@cat.com',
+      region: 'India',
+      project: 'Admin Tool',
+      sprint: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+      status: 'New',
+      storyPoints: 5,
+      tag: 'Admin Tool',
+      tags: ['admin tool'],
+      lastUpdatedDate: '2026-11-30',
+      priority: 'P2',
+    },
+    {
+      id: 259,
+      title: 'Smoke Checklist Documentation Update',
+      assignedTo: 'Yevhen K',
+      resourceEmail: 'yevhen.k@cat.com',
+      region: 'Europe',
+      project: 'Admin Tool',
+      sprint: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+      status: 'Resolved',
+      storyPoints: 1,
+      tag: 'Admin Tool',
+      tags: ['admin tool'],
+      lastUpdatedDate: '2026-11-30',
+      priority: 'P3',
+    },
+    {
+      id: 260,
+      title: 'Multi-State Task Visibility Story',
+      assignedTo: 'Abhishek A',
+      resourceEmail: 'abhishek.a@cat.com',
+      region: 'India',
+      project: 'Admin Tool',
+      sprint: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+      status: 'Active',
+      storyPoints: 3,
+      tag: 'Admin Tool',
+      tags: ['admin tool'],
+      lastUpdatedDate: '2026-11-30',
+      priority: 'P2',
+    },
+  ];
+
+  // Pure relation parser checks
+  assert(
+    extractWorkItemIdFromRelationUrl(makeAdoUrl(3430819)) === 3430819 &&
+    extractChildIdsFromRelations(adoWorkItemsFixture.get(257).relations).includes(3430819) &&
+    !extractChildIdsFromRelations(adoWorkItemsFixture.get(257).relations).includes(3430902) &&
+    validateParentChildRelation(257, adoWorkItemsFixture.get(3430901)) === false &&
+    validateParentChildRelation(257, adoWorkItemsFixture.get(3430900)) === false,
+    'CHILD 0: Relation URL parser and parent-child validator extract ONLY Hierarchy-Forward Tasks and reject Bugs, Related links, and reparented Tasks'
+  );
+
+  batchCallsRecorded = [];
+  const enrichedResult = await testChildSvc.enrichStoriesWithChildTasks(
+    parentStoriesFixture,
+    { organization: 'cat-digital', project: 'Cat Digital', pat: 'test-pat-value-not-logged' },
+    createFixtureFetcher(adoWorkItemsFixture)
+  );
+  const s257 = enrichedResult.stories.find((s) => s.id === 257)!;
+  const s258 = enrichedResult.stories.find((s) => s.id === 258)!;
+  const s259 = enrichedResult.stories.find((s) => s.id === 259)!;
+  const s260 = enrichedResult.stories.find((s) => s.id === 260)!;
+
+  // CHILD 1: User Story with 3 child Tasks (sorted deterministically, no Bug, no reparented Task, no Related Task)
+  assert(
+    s257.childTasks?.length === 3 &&
+    s257.childTasks.map((t) => t.id).join(',') === '3430819,3430829,3430845' &&
+    s257.childTasks[0].title === 'Validating UI Tailpipe Out NOx Sensor' &&
+    s257.childTasks[0].state === 'Active' &&
+    s257.childTasks[1].state === 'Closed' &&
+    s257.storyPoints === 2 &&
+    s257.status === 'Active',
+    'CHILD 1: User Story #257 displays its 3 actual Hierarchy-Forward child Tasks while keeping parent storyPoints (2) and state unchanged'
+  );
+
+  // CHILD 2 & 7: User Story with 1 child Task assigned to a DIFFERENT resource (Yevhen K) from parent story owner (Karthikeyan R)
+  assert(
+    s258.childTasks?.length === 1 &&
+    s258.childTasks[0].id === 3430901 &&
+    s258.childTasks[0].assignedTo === 'Yevhen K' &&
+    s258.assignedTo === 'Karthikeyan R',
+    'CHILD 2 & 7: User Story #258 displays its 1 child Task even when assigned to a different resource (Yevhen K)'
+  );
+
+  // CHILD 3: User Story without child Tasks
+  assert(
+    Array.isArray(s259.childTasks) &&
+    s259.childTasks.length === 0 &&
+    s259.childTasksStatus === 'loaded',
+    'CHILD 3: User Story #259 without child Tasks returns empty childTasks array and loaded status without fabricated tasks'
+  );
+
+  // CHILD 4: Diverse actual Azure DevOps Task states preserved verbatim & independent from parent state
+  assert(
+    s260.childTasks?.map((t) => t.state).join('|') === 'New|In Progress|Removed' &&
+    s260.status === 'Active' &&
+    s260.storyPoints === 3,
+    'CHILD 4: Actual Azure DevOps Task states (New, In Progress, Removed) are preserved verbatim without altering parent state or points'
+  );
+
+  // CHILD 5 & 6 & 8: Multiple stories for same resource (Karthikeyan R: #257 & #258), no cross-story leakage, deleted Task #9999999 omitted gracefully
+  assert(
+    !s257.childTasks!.some((t) => t.id === 3430901 || t.id === 3430900 || t.id === 3430902 || t.id === 9999999) &&
+    !s258.childTasks!.some((t) => t.id === 3430819) &&
+    enrichedResult.metrics.batchRequests === 2,
+    'CHILD 5, 6 & 8: Multiple stories isolate their own child Tasks, omit deleted Task #9999999 gracefully, and execute in 2 batch requests (zero N+1)'
+  );
+
+  // CHILD 9: Azure DevOps API failure (partial and total) does NOT hide parent User Stories
+  const partialFailSvc = new ChildTaskService(60_000);
+  const partialFailRes = await partialFailSvc.enrichStoriesWithChildTasks(
+    parentStoriesFixture,
+    { organization: 'cat-digital', project: 'Cat Digital', pat: 'test-pat-2' },
+    createFixtureFetcher(adoWorkItemsFixture, new Set([3430951])) // Fails child chunk containing 3430951
+  );
+  const totalFailSvc = new ChildTaskService(60_000);
+  const totalFailRes = await totalFailSvc.enrichStoriesWithChildTasks(
+    parentStoriesFixture,
+    { organization: 'cat-digital', project: 'Cat Digital', pat: 'test-pat-3' },
+    {
+      async getWorkItemsWithRelationsBatch() {
+        throw new Error('Azure DevOps 503 Service Unavailable');
+      },
+    }
+  );
+  assert(
+    partialFailRes.stories.length === 4 &&
+    totalFailRes.stories.length === 4 &&
+    totalFailRes.stories.every(
+      (s) => s.childTasksStatus === 'error' && s.childTasksError === CHILD_TASK_RETRIEVAL_ERROR_MESSAGE
+    ),
+    'CHILD 9: Partial or total Azure DevOps API failure preserves all parent User Stories and sets clear retrieval error message'
+  );
+
+  // CHILD 10: Large Dashboard query (230 User Stories, 230 child Tasks) uses chunked batching (6 requests, never N+1)
+  const largeFixtureMap = new Map<number, any>();
+  const largeStories: any[] = [];
+  for (let i = 1; i <= 230; i++) {
+    const storyId = 10000 + i;
+    const taskId = 50000 + i;
+    largeStories.push({
+      id: storyId,
+      title: `Large Query Story #${storyId}`,
+      assignedTo: 'Karthikeyan R',
+      resourceEmail: 'karthikeyan.r@cat.com',
+      region: 'India',
+      project: 'Admin Tool',
+      sprint: 'Sprint 20',
+      status: 'Active',
+      storyPoints: 1,
+      tag: 'Admin Tool',
+      lastUpdatedDate: '2026-11-30',
+      priority: 'P2',
+    });
+    largeFixtureMap.set(storyId, {
+      id: storyId,
+      rev: 1,
+      url: makeAdoUrl(storyId),
+      fields: {
+        'System.Id': storyId,
+        'System.WorkItemType': 'User Story',
+        'System.Title': `Large Query Story #${storyId}`,
+        'System.State': 'Active',
+        'System.IterationPath': 'Sprint 20',
+        'System.AreaPath': 'SIT',
+        'System.ChangedDate': '2026-11-30T10:00:00Z',
+      },
+      relations: [{ rel: HIERARCHY_FORWARD_REL, url: makeAdoUrl(taskId) }],
+    });
+    largeFixtureMap.set(taskId, {
+      id: taskId,
+      rev: 1,
+      url: makeAdoUrl(taskId),
+      fields: {
+        'System.Id': taskId,
+        'System.WorkItemType': 'Task',
+        'System.Parent': storyId,
+        'System.Title': `Large Batch Task #${taskId}`,
+        'System.State': 'Active',
+        'System.ChangedDate': '2026-11-30T10:00:00Z',
+      },
+      relations: [{ rel: HIERARCHY_REVERSE_REL, url: makeAdoUrl(storyId) }],
+    });
+  }
+  batchCallsRecorded = [];
+  const largeSvc = new ChildTaskService(60_000);
+  const largeRes = await largeSvc.enrichStoriesWithChildTasks(
+    largeStories,
+    { organization: 'cat-digital', project: 'Cat Digital', pat: 'large-pat' },
+    createFixtureFetcher(largeFixtureMap)
+  );
+  assert(
+    largeRes.stories.length === 230 &&
+    largeRes.metrics.totalTasks === 230 &&
+    largeRes.metrics.batchRequests === 6 &&
+    batchCallsRecorded.every((chunk) => chunk.length <= 100),
+    'CHILD 10: Large 230-story query completes in 6 chunked batch calls (<=100 IDs each) instead of 230+ N+1 calls'
+  );
+
+  // CHILD 11: Cache hit on repeat call + invalidation on forceRefresh=true
+  batchCallsRecorded = [];
+  const cachedRes = await testChildSvc.enrichStoriesWithChildTasks(
+    [parentStoriesFixture[0]],
+    { organization: 'cat-digital', project: 'Cat Digital', pat: 'test-pat-value-not-logged', forceRefresh: false },
+    createFixtureFetcher(adoWorkItemsFixture)
+  );
+  // Mutate underlying ADO task state and execute with forceRefresh=true
+  adoWorkItemsFixture.get(3430819).fields['System.State'] = 'Closed';
+  const refreshedRes = await testChildSvc.enrichStoriesWithChildTasks(
+    [parentStoriesFixture[0]],
+    { organization: 'cat-digital', project: 'Cat Digital', pat: 'test-pat-value-not-logged', forceRefresh: true },
+    createFixtureFetcher(adoWorkItemsFixture)
+  );
+  // Restore fixture state
+  adoWorkItemsFixture.get(3430819).fields['System.State'] = 'Active';
+  assert(
+    cachedRes.metrics.cacheHits === 1 &&
+    cachedRes.metrics.batchRequests === 0 &&
+    cachedRes.stories[0].childTasks![0].state === 'Active' &&
+    refreshedRes.metrics.cacheHits === 0 &&
+    refreshedRes.metrics.batchRequests === 2 &&
+    refreshedRes.stories[0].childTasks![0].state === 'Closed',
+    'CHILD 11: Cache serves repeat queries with 0 API calls and forceRefresh invalidates cache to retrieve updated ADO Task states'
+  );
+
+  // CHILD 12: Region & Project filtering preserves linked child Tasks strictly on matching stories
+  const filteredIndiaOneSite = adoService.executeQuery(
+    { region: 'India', projectTag: 'One Site', sprint: 'Sprint 20', iterationPath: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)' },
+    enrichedResult.stories,
+    [
+      { id: 'r1', name: 'Karthikeyan R', normalized_name: 'karthikeyan r', region: 'India', email: 'karthikeyan.r@cat.com', normalized_email: 'karthikeyan.r@cat.com', is_active: true, status: 'Active', created_at: '', updated_at: '' },
+      { id: 'r2', name: 'Yevhen K', normalized_name: 'yevhen k', region: 'Europe', email: 'yevhen.k@cat.com', normalized_email: 'yevhen.k@cat.com', is_active: true, status: 'Active', created_at: '', updated_at: '' },
+    ],
+    'cat-digital',
+    'Cat Digital'
+  );
+  assert(
+    filteredIndiaOneSite.stories.length === 1 &&
+    filteredIndiaOneSite.stories[0].id === 257 &&
+    filteredIndiaOneSite.stories[0].childTasks?.length === 3 &&
+    filteredIndiaOneSite.summary.totalStoryPoints === 2,
+    'CHILD 12: Region and Project filtering preserves child Tasks on matching stories and keeps summary storyPoints strictly parent-only'
+  );
+
+  // CHILD 13: Search by child Task ID & Task title finds parent story and auto-expands ONLY matching parent
+  const resourceGroupsForSearch: any[] = [
+    {
+      name: 'Karthikeyan R',
+      email: 'karthikeyan.r@cat.com',
+      region: 'India',
+      stories: [s257, s258],
+      totalPoints: 7,
+      activePoints: 2,
+      completedPoints: 0,
+      blockedPoints: 0,
+      hasBlockers: false,
+      isReviewed: false,
+    },
+    {
+      name: 'Yevhen K',
+      email: 'yevhen.k@cat.com',
+      region: 'Europe',
+      stories: [s259],
+      totalPoints: 1,
+      activePoints: 0,
+      completedPoints: 1,
+      blockedPoints: 0,
+      hasBlockers: false,
+      isReviewed: false,
+    },
+  ];
+  const searchByTaskId = filterResourcesWithSearch(resourceGroupsForSearch, 'All', '#3430819');
+  const searchByTaskTitle = filterResourcesWithSearch(resourceGroupsForSearch, 'All', 'Tailpipe Out NOx');
+  const evalDirectMatch = evaluateStorySearchMatch(s257 as any, '3430829');
+  assert(
+    searchByTaskId.resources.length === 1 &&
+    searchByTaskId.resources[0].stories.length === 1 &&
+    searchByTaskId.resources[0].stories[0].id === 257 &&
+    searchByTaskId.resources[0].totalPoints === 2 &&
+    searchByTaskId.autoExpandedStoryIds.has(257) &&
+    Boolean(searchByTaskId.matchingTaskIdsByStory.get(257)?.has(3430819)) &&
+    searchByTaskTitle.autoExpandedStoryIds.has(257) &&
+    evalDirectMatch.matchesChildTask &&
+    evalDirectMatch.matchingTaskIds.includes(3430829),
+    'CHILD 13: Searching by child Task ID or Task title matches parent User Story, auto-expands it, highlights the matching Task, and preserves parent points'
+  );
+
+  // CHILD 14: Dashboard Resource View & Live Standup Facilitator render expand/collapse controls & nested child Tasks cleanly
+  const dashboardCollapsedHtml = renderToStaticMarkup(
+    React.createElement(DashboardView, {
+      filter: {
+        region: 'All',
+        project: 'All Projects',
+        sprint: 'Sprint 20 (Sep 30 - Oct 13)',
+        iterationPath: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+        areaPath: 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+        searchQuery: '',
+        statusFilter: 'All',
+      },
+      onChangeFilter: () => {},
+      onRunQuery: () => {},
+      isQuerying: false,
+      dynamicRegions: [{ region: 'India', count: 1 }, { region: 'Europe', count: 1 }],
+      totalMasterCount: 2,
+      availableProjects: ['One Site', 'Admin Tool'],
+      resources: resourceGroupsForSearch,
+      stories: [s257, s258, s259] as any,
+      summary: { totalResources: 2, totalStories: 3, totalStoryPoints: 8 },
+      onSelectStory: () => {},
+      onUpdateStatus: () => {},
+      onToggleReviewed: () => {},
+      onOpenStandupRunner: () => {},
+      onExportCsv: () => {},
+    })
+  );
+  const dashboardExpandedHtml = renderToStaticMarkup(
+    React.createElement(DashboardView, {
+      filter: {
+        region: 'All',
+        project: 'All Projects',
+        sprint: 'Sprint 20 (Sep 30 - Oct 13)',
+        iterationPath: 'Cat Digital\\2026\\Sprint 20 (Sep 30 - Oct 13)',
+        areaPath: 'Cat Digital\\Platform\\System-Integration Testing\\P - SIT Energizers',
+        searchQuery: '3430819',
+        statusFilter: 'All',
+      },
+      onChangeFilter: () => {},
+      onRunQuery: () => {},
+      isQuerying: false,
+      dynamicRegions: [{ region: 'India', count: 1 }],
+      totalMasterCount: 2,
+      availableProjects: ['One Site', 'Admin Tool'],
+      resources: searchByTaskId.resources,
+      stories: [s257] as any,
+      summary: { totalResources: 1, totalStories: 1, totalStoryPoints: 2 },
+      onSelectStory: () => {},
+      onUpdateStatus: () => {},
+      onToggleReviewed: () => {},
+      onOpenStandupRunner: () => {},
+      onExportCsv: () => {},
+      autoExpandedStoryIds: searchByTaskId.autoExpandedStoryIds,
+      matchingTaskIdsByStory: searchByTaskId.matchingTaskIdsByStory,
+    })
+  );
+  const toggleZeroTasksHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksToggleButton, {
+      storyId: 259,
+      childTasks: [],
+      status: 'loaded',
+      isExpanded: false,
+      onToggle: () => {},
+    })
+  );
+  const panelEmptyHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksPanel, {
+      storyId: 259,
+      childTasks: [],
+      status: 'loaded',
+    })
+  );
+  const panelLoadingHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksPanel, {
+      storyId: 257,
+      childTasks: [],
+      status: 'loading',
+    })
+  );
+  const panelErrorHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksPanel, {
+      storyId: 257,
+      childTasks: [],
+      status: 'error',
+      errorMessage: CHILD_TASKS_ERROR_MESSAGE,
+    })
+  );
+  assert(
+    dashboardCollapsedHtml.includes('3 Child Tasks') &&
+    dashboardCollapsedHtml.includes('1 Child Task') &&
+    !dashboardCollapsedHtml.includes('0 Child Tasks') &&
+    !dashboardCollapsedHtml.includes('Task #3430819') &&
+    dashboardExpandedHtml.includes('Task #3430819') &&
+    dashboardExpandedHtml.includes('Validating UI Tailpipe Out NOx Sensor') &&
+    dashboardExpandedHtml.includes('Validating CM Repair new component Translation') &&
+    dashboardExpandedHtml.includes('Closed') &&
+    toggleZeroTasksHtml === '' &&
+    panelEmptyHtml.includes(CHILD_TASKS_EMPTY_MESSAGE) &&
+    panelLoadingHtml.includes(CHILD_TASKS_LOADING_MESSAGE) &&
+    panelErrorHtml.includes(CHILD_TASKS_ERROR_MESSAGE),
+    'CHILD 14: Dashboard Resource View and shared ChildTasksSection render expand controls, hide empty toggles for 0-task stories, display nested Task ID/title/state when expanded, and render loading/empty/error states'
+  );
+
+  // CHILD 15: Updating parent User Story status preserves linked child Tasks and keeps parent/child states independent
+  const updatedParentStory = { ...s257, status: 'Resolved' as const };
+  assert(
+    updatedParentStory.status === 'Resolved' &&
+    updatedParentStory.childTasks?.length === 3 &&
+    updatedParentStory.childTasks[0].state === 'Active' &&
+    updatedParentStory.childTasks[1].state === 'Closed' &&
+    updatedParentStory.childTasks[2].state === 'Active',
+    'CHILD 15: Updating parent User Story status leaves linked child Task states completely independent and intact'
+  );
+
+  // CHILD 16: Live Standup Facilitator default-expanded Child Tasks, manual collapse/re-expand, independent per-story control, and resource navigation isolation
+  const res1Key = buildStandupResourceKey(0, 'r1', 'Karthikeyan R', 'India');
+  const res2Key = buildStandupResourceKey(1, 'r2', 'Abhishek A', 'India');
+  let standupState = INITIAL_STANDUP_COLLAPSE_STATE;
+
+  // 16a: Initial open on Resource 1 expands all stories by default
+  const r1Default257 = isStandupStoryExpanded(standupState, res1Key, 257);
+  const r1Default258 = isStandupStoryExpanded(standupState, res1Key, 258);
+
+  // 16b: Manually collapsing Story #257 collapses ONLY #257 while sibling Story #258 stays expanded
+  standupState = toggleStandupStoryExpanded(standupState, res1Key, 257);
+  const r1AfterCollapse257 = isStandupStoryExpanded(standupState, res1Key, 257);
+  const r1AfterCollapse258 = isStandupStoryExpanded(standupState, res1Key, 258);
+
+  // 16c: Navigating to Resource 2 opens Resource 2 expanded by default (even before effect reset, and even if same story ID checked)
+  const r2Default257 = isStandupStoryExpanded(standupState, res2Key, 257);
+  const r2Default260 = isStandupStoryExpanded(standupState, res2Key, 260);
+
+  // 16d: Manually re-expanding Story #257 on Resource 1 restores expanded state
+  const r1ReExpandedState = toggleStandupStoryExpanded(standupState, res1Key, 257);
+  const r1AfterReExpand257 = isStandupStoryExpanded(r1ReExpandedState, res1Key, 257);
+
+  // 16e: Returning to Resource 1 after navigation effect resets state opens Resource 1 expanded by default
+  const afterNavResetState = INITIAL_STANDUP_COLLAPSE_STATE;
+  const r1ReturnedDefault257 = isStandupStoryExpanded(afterNavResetState, res1Key, 257);
+
+  assert(
+    r1Default257 === true &&
+    r1Default258 === true &&
+    r1AfterCollapse257 === false &&
+    r1AfterCollapse258 === true &&
+    r2Default257 === true &&
+    r2Default260 === true &&
+    r1AfterReExpand257 === true &&
+    r1ReturnedDefault257 === true,
+    'CHILD 16: Live Standup Facilitator expands Child Tasks by default, supports independent per-story collapse/re-expand, and isolates expansion state across resource navigation'
+  );
+
+  // CHILD 17: Child Task count remains visible in both expanded & collapsed toggle states while Dashboard Resource View keeps collapsed-by-default behavior
+  const toggleExpandedHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksToggleButton, {
+      storyId: 257,
+      childTasks: s257.childTasks,
+      status: s257.childTasksStatus,
+      isExpanded: true,
+      onToggle: () => {},
+      variant: 'light',
+      compact: true,
+    })
+  );
+  const toggleCollapsedHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksToggleButton, {
+      storyId: 257,
+      childTasks: s257.childTasks,
+      status: s257.childTasksStatus,
+      isExpanded: false,
+      onToggle: () => {},
+      variant: 'light',
+      compact: true,
+    })
+  );
+  const panelExpandedHtml = renderToStaticMarkup(
+    React.createElement(ChildTasksPanel, {
+      storyId: 257,
+      childTasks: s257.childTasks,
+      status: s257.childTasksStatus,
+      variant: 'light',
+    })
+  );
+  assert(
+    toggleExpandedHtml.includes('3 Child Tasks') &&
+    toggleExpandedHtml.includes('aria-expanded="true"') &&
+    toggleCollapsedHtml.includes('3 Child Tasks') &&
+    toggleCollapsedHtml.includes('aria-expanded="false"') &&
+    panelExpandedHtml.includes('Task #3430819') &&
+    panelExpandedHtml.includes('Validating UI Tailpipe Out NOx Sensor') &&
+    panelExpandedHtml.includes('Active') &&
+    panelExpandedHtml.includes('Closed') &&
+    !dashboardCollapsedHtml.includes('Task #3430819'),
+    'CHILD 17: Child Task count stays visible in both expanded and collapsed toggle states, expanded panel renders ID/title/state, and Dashboard Resource View remains collapsed by default'
+  );
+
   console.log('\n====================================================');
   console.log(`Test Results: ${passed} passed, ${failed} failed`);
   console.log('====================================================');

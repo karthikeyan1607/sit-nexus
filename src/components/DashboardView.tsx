@@ -37,6 +37,7 @@ import { normalize } from '../utils/normalize';
 import { RegionFlag } from './RegionFlag';
 import { AreaPathSelect } from './common/AreaPathSelect';
 import { IterationPathSelect } from './common/IterationPathSelect';
+import { ChildTasksPanel, ChildTasksToggleButton } from './ChildTasksSection';
 
 interface DashboardViewProps {
   filter: FilterState;
@@ -69,6 +70,9 @@ interface DashboardViewProps {
   onClearAllTodayUpdates?: () => Promise<{ success: boolean; error?: string }>;
   todayDate?: string;
   diagnostics?: any;
+  autoExpandedStoryIds?: Set<number>;
+  matchingTaskIdsByStory?: Map<number, Set<number>>;
+  onRetryChildTasks?: (storyId: number) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -97,9 +101,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onClearAllTodayUpdates,
   todayDate,
   diagnostics,
+  autoExpandedStoryIds,
+  matchingTaskIdsByStory,
+  onRetryChildTasks,
 }) => {
   const [viewMode, setViewMode] = useState<'resource' | 'table'>('resource');
   const [collapsedResources, setCollapsedResources] = useState<Record<string, boolean>>({});
+  const [expandedStories, setExpandedStories] = useState<Record<number, boolean>>({});
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [copiedWiql, setCopiedWiql] = useState(false);
   const [isNoticeDismissed, setIsNoticeDismissed] = useState(false);
@@ -162,6 +170,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       [name]: !prev[name],
     }));
   };
+
+  // Toggle expand/collapse state for a User Story's linked child Tasks (UI visibility only)
+  const toggleStoryExpanded = (storyId: number, currentlyExpanded: boolean) => {
+    setExpandedStories((prev) => ({
+      ...prev,
+      [storyId]: !currentlyExpanded,
+    }));
+  };
+
+  // Reset per-story manual overrides when a fresh query starts
+  useEffect(() => {
+    if (isQuerying) {
+      setExpandedStories({});
+    }
+  }, [isQuerying]);
 
   // Professional subtle badge styling as specified in UI/UX Design System
   const renderStatusBadge = (status: StoryStatus) => {
@@ -450,7 +473,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#9CA3AF]" />
           <input
             type="text"
-            placeholder="Search resource, story title or ID..."
+            placeholder="Search resource, story, task title or ID..."
             value={filter.searchQuery}
             onChange={(e) => onChangeFilter({ searchQuery: e.target.value })}
             className="w-full h-9 pl-8 pr-7 bg-[#F9FAFB] border border-[#E5E7EB] text-xs text-[#1F2937] placeholder:text-[#9CA3AF] rounded-lg focus:bg-white focus:border-[#FFCD11] focus:ring-1 focus:ring-[#FFCD11] outline-none transition-colors font-mono"
@@ -801,50 +824,89 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {/* Compact Story Rows */}
                 {!isCollapsed && (
                   <div className="divide-y divide-[#F1F3F5]">
-                    {res.stories.map((story) => (
-                      <div
-                        key={story.id}
-                        className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#FAFAFA] transition-colors"
-                      >
-                        {/* Title and ID */}
-                        <div className="flex items-center gap-2.5 flex-1 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => onSelectStory(story)}
-                            className="font-mono text-xs font-bold text-[#1C1C1C] hover:underline shrink-0"
-                          >
-                            #{story.id}
-                          </button>
+                    {res.stories.map((story) => {
+                      const hasExplicitToggle = expandedStories[story.id] !== undefined;
+                      const isStoryExpanded = hasExplicitToggle
+                        ? expandedStories[story.id]
+                        : Boolean(autoExpandedStoryIds?.has(story.id));
+                      const matchingTaskIds = matchingTaskIdsByStory?.get(story.id);
+                      const hasChildTasksOrState =
+                        (story.childTasks && story.childTasks.length > 0) ||
+                        story.childTasksStatus === 'loading' ||
+                        story.childTasksStatus === 'error';
 
-                          <span 
-                            onClick={() => onSelectStory(story)}
-                            title={story.title}
-                            className="text-xs font-semibold text-[#1F2937] hover:text-[#CA8A04] cursor-pointer truncate"
-                          >
-                            {story.title}
-                          </span>
+                      return (
+                        <div
+                          key={story.id}
+                          className="px-4 py-2.5 flex flex-col hover:bg-[#FAFAFA] transition-colors"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            {/* Title, ID, Tag & Child Tasks Expand Control */}
+                            <div className="flex items-center gap-2.5 flex-1 min-w-0 flex-wrap sm:flex-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => onSelectStory(story)}
+                                className="font-mono text-xs font-bold text-[#1C1C1C] hover:underline shrink-0 cursor-pointer"
+                              >
+                                #{story.id}
+                              </button>
 
-                          {story.tag && (
-                            <span className="text-[10px] text-[#4B5563] font-mono bg-[#F3F4F6] px-1.5 py-0.5 rounded-md border border-[#E5E7EB] shrink-0">
-                              {story.tag}
-                            </span>
-                          )}
-                        </div>
+                              <span
+                                onClick={() => onSelectStory(story)}
+                                title={story.title}
+                                className="text-xs font-semibold text-[#1F2937] hover:text-[#CA8A04] cursor-pointer truncate min-w-0"
+                              >
+                                {story.title}
+                              </span>
 
-                        {/* Status badge & Story points */}
-                        <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
-                          {/* Status Badge */}
-                          <div onClick={() => onSelectStory(story)} className="cursor-pointer">
-                            {renderStatusBadge(story.status)}
+                              {story.tag && (
+                                <span className="text-[10px] text-[#4B5563] font-mono bg-[#F3F4F6] px-1.5 py-0.5 rounded-md border border-[#E5E7EB] shrink-0">
+                                  {story.tag}
+                                </span>
+                              )}
+
+                              {hasChildTasksOrState && (
+                                <ChildTasksToggleButton
+                                  storyId={story.id}
+                                  childTasks={story.childTasks}
+                                  status={story.childTasksStatus}
+                                  isExpanded={isStoryExpanded}
+                                  onToggle={() => toggleStoryExpanded(story.id, isStoryExpanded)}
+                                  variant="light"
+                                  compact={true}
+                                />
+                              )}
+                            </div>
+
+                            {/* Status badge & Story points */}
+                            <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
+                              {/* Status Badge */}
+                              <div onClick={() => onSelectStory(story)} className="cursor-pointer">
+                                {renderStatusBadge(story.status)}
+                              </div>
+
+                              {/* Story Points (strictly parent User Story points) */}
+                              <span className="text-xs font-mono font-semibold text-[#4B5563] w-12 text-right">
+                                {story.storyPoints} pts
+                              </span>
+                            </div>
                           </div>
 
-                          {/* Story Points (secondary text, not huge) */}
-                          <span className="text-xs font-mono font-semibold text-[#4B5563] w-12 text-right">
-                            {story.storyPoints} pts
-                          </span>
+                          {/* Expandable Nested Azure DevOps Child Tasks */}
+                          {isStoryExpanded && hasChildTasksOrState && (
+                            <ChildTasksPanel
+                              storyId={story.id}
+                              childTasks={story.childTasks}
+                              status={story.childTasksStatus}
+                              errorMessage={story.childTasksError}
+                              matchingTaskIds={matchingTaskIds}
+                              onRetry={onRetryChildTasks}
+                              variant="light"
+                            />
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 

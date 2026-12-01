@@ -152,5 +152,8 @@ export function normalizeAdoStory(raw: any, fallbackArea = '', fallbackIteration
     standupNotes: String(raw?.standupNotes ?? ''),
     isReviewedToday: Boolean(raw?.isReviewedToday),
     blockedReason: raw?.blockedReason ? String(raw.blockedReason) : undefined,
+    ...(Array.isArray(raw?.childTasks) ? { childTasks: raw.childTasks } : {}),
+    ...(raw?.childTasksStatus ? { childTasksStatus: raw.childTasksStatus } : {}),
+    ...(raw?.childTasksError ? { childTasksError: String(raw.childTasksError) } : {}),
   };
 }

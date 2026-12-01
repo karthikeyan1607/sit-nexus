@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local SIT Nexus data
+.sit_nexus_db.json
+
+# AI Studio local workspace
+.aistudio/
+public/assets/aistudio/

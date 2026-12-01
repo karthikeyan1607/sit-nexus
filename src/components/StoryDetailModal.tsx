@@ -14,6 +14,7 @@ import {
   Save
 } from 'lucide-react';
 import { WorkItemStory, StoryStatus } from '../types';
+import { ChildTasksPanel } from './ChildTasksSection';
 
 interface StoryDetailModalProps {
   story: WorkItemStory | null;
@@ -165,6 +166,15 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Read-only Linked Azure DevOps Child Tasks */}
+          <ChildTasksPanel
+            storyId={story.id}
+            childTasks={story.childTasks}
+            status={story.childTasksStatus}
+            errorMessage={story.childTasksError}
+            variant="dark"
+          />
 
           {/* Standup Notes Field */}
           <div className="flex flex-col gap-1.5">

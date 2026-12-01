@@ -73,6 +73,16 @@ export interface StoredProjectTag {
  * AZURE DEVOPS USER STORY ENTITY
  * ------------------------------------------
  */
+export interface StoredChildTask {
+  id: number;
+  parentStoryId: number;
+  title: string;
+  state: string;
+  workItemType: 'Task';
+  assignedTo?: string;
+  lastUpdatedDate?: string;
+}
+
 export interface StoredStory {
   id: number;
   title: string;
@@ -94,6 +104,9 @@ export interface StoredStory {
   isReviewedToday?: boolean;
   blockedReason?: string;
   priority: 'P1' | 'P2' | 'P3' | 'P4';
+  childTasks?: StoredChildTask[];
+  childTasksStatus?: 'idle' | 'loading' | 'loaded' | 'error';
+  childTasksError?: string;
 }
 
 /**

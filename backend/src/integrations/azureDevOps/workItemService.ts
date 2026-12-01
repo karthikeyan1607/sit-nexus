@@ -10,6 +10,8 @@ import { AzureClient } from './azureClient';
 export interface AzureWorkItemFields {
   'System.Id': number;
   'System.Title': string;
+  'System.WorkItemType'?: string;
+  'System.Parent'?: number;
   'System.AssignedTo'?: {
     displayName?: string;
     uniqueName?: string;
@@ -24,10 +26,17 @@ export interface AzureWorkItemFields {
   'System.ChangedDate': string;
 }
 
+export interface AzureWorkItemRelation {
+  rel: string;
+  url: string;
+  attributes?: Record<string, unknown>;
+}
+
 export interface AzureWorkItem {
   id: number;
   rev: number;
   fields: AzureWorkItemFields;
+  relations?: AzureWorkItemRelation[];
   url: string;
 }
 
@@ -43,6 +52,13 @@ export interface WorkItemsBatchResult {
   value: AzureWorkItem[];
 }
 
+export interface BatchRelationsChunkResult {
+  items: AzureWorkItem[];
+  failedIds: number[];
+  batchRequestCount: number;
+  errors: string[];
+}
+
 export const REQUIRED_WORK_ITEM_FIELDS = [
   'System.Id',
   'System.Title',
@@ -54,6 +70,12 @@ export const REQUIRED_WORK_ITEM_FIELDS = [
   'System.AreaPath',
   'System.ChangedDate',
 ];
+
+const RETRYABLE_STATUS_CODES = new Set([429, 502, 503, 504]);
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export class WorkItemService {
   private client: AzureClient;
@@ -140,6 +162,128 @@ export class WorkItemService {
     }
 
     return allItems;
+  }
+
+  /**
+   * Execute an Azure DevOps request with short bounded exponential backoff on HTTP 429 / transient 5xx.
+   * Never logs PAT or sensitive headers.
+   */
+  private async requestWithRetry<T>(
+    fn: () => Promise<T>,
+    maxRetries = 2
+  ): Promise<T> {
+    let attempt = 0;
+    let lastError: unknown;
+
+    while (attempt <= maxRetries) {
+      try {
+        return await fn();
+      } catch (err: unknown) {
+        lastError = err;
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number((err as { statusCode?: number }).statusCode)
+            : 0;
+        const isRetryable = RETRYABLE_STATUS_CODES.has(statusCode);
+        if (!isRetryable || attempt >= maxRetries) {
+          throw err;
+        }
+        const backoff = Math.min(1500, 300 * Math.pow(2, attempt));
+        await delayMs(backoff);
+        attempt++;
+      }
+    }
+
+    throw lastError;
+  }
+
+  /**
+   * Batch retrieve work items INCLUDING parent-child relations (`$expand: 'Relations'`).
+   * Uses Azure DevOps `POST _apis/wit/workitemsbatch` with `errorPolicy: 'Omit'` so deleted
+   * or inaccessible work items never fail an entire batch, chunked safely (<= 100 per batch,
+   * well under ADO's 200-item batch ceiling). Falls back to `GET _apis/wit/workitems` in
+   * 50-item chunks if the server rejects `$expand` on workitemsbatch.
+   */
+  public async getWorkItemsWithRelationsBatch(
+    ids: number[],
+    pat: string,
+    chunkSize = 100
+  ): Promise<BatchRelationsChunkResult> {
+    const uniqueIds = Array.from(
+      new Set((ids || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+    );
+
+    if (uniqueIds.length === 0) {
+      return { items: [], failedIds: [], batchRequestCount: 0, errors: [] };
+    }
+
+    const safeChunkSize = Math.max(1, Math.min(200, chunkSize));
+    const items: AzureWorkItem[] = [];
+    const failedIds: number[] = [];
+    const errors: string[] = [];
+    let batchRequestCount = 0;
+
+    for (let i = 0; i < uniqueIds.length; i += safeChunkSize) {
+      const chunk = uniqueIds.slice(i, i + safeChunkSize);
+      try {
+        batchRequestCount++;
+        const res = await this.requestWithRetry(() =>
+          this.client.request<WorkItemsBatchResult>('_apis/wit/workitemsbatch', pat, {
+            method: 'POST',
+            body: {
+              ids: chunk,
+              $expand: 'Relations',
+              errorPolicy: 'Omit',
+            },
+          })
+        );
+        if (res && Array.isArray(res.value)) {
+          items.push(...res.value.filter((item): item is AzureWorkItem => Boolean(item && item.id)));
+        }
+      } catch (primaryErr: unknown) {
+        const primaryStatus =
+          primaryErr && typeof primaryErr === 'object' && 'statusCode' in primaryErr
+            ? Number((primaryErr as { statusCode?: number }).statusCode)
+            : 0;
+
+        // If workitemsbatch rejected $expand (HTTP 400), fall back to GET _apis/wit/workitems in smaller chunks
+        if (primaryStatus === 400) {
+          const GET_CHUNK_SIZE = 50;
+          for (let j = 0; j < chunk.length; j += GET_CHUNK_SIZE) {
+            const subChunk = chunk.slice(j, j + GET_CHUNK_SIZE);
+            try {
+              batchRequestCount++;
+              const getRes = await this.requestWithRetry(() =>
+                this.client.request<WorkItemsBatchResult>(
+                  `_apis/wit/workitems?ids=${subChunk.join(',')}&$expand=Relations&errorPolicy=Omit`,
+                  pat,
+                  { method: 'GET' }
+                )
+              );
+              if (getRes && Array.isArray(getRes.value)) {
+                items.push(...getRes.value.filter((item): item is AzureWorkItem => Boolean(item && item.id)));
+              }
+            } catch (fallbackErr: unknown) {
+              failedIds.push(...subChunk);
+              const msg =
+                fallbackErr && typeof fallbackErr === 'object' && 'message' in fallbackErr
+                  ? String((fallbackErr as { message?: unknown }).message)
+                  : 'Azure DevOps work item relations request failed.';
+              errors.push(msg);
+            }
+          }
+        } else {
+          failedIds.push(...chunk);
+          const msg =
+            primaryErr && typeof primaryErr === 'object' && 'message' in primaryErr
+              ? String((primaryErr as { message?: unknown }).message)
+              : 'Azure DevOps batch work item relations request failed.';
+          errors.push(msg);
+        }
+      }
+    }
+
+    return { items, failedIds, batchRequestCount, errors };
   }
 
   /**

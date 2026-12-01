@@ -26,6 +26,14 @@ import { useLocalCalendarDate } from '../utils/useLocalCalendarDate';
 import { normalize } from '../utils/normalize';
 import { SitNexusBrandLockup } from './SitNexusBrandLockup';
 import { Footer } from './Footer';
+import { ChildTasksPanel, ChildTasksToggleButton } from './ChildTasksSection';
+import {
+  buildStandupResourceKey,
+  INITIAL_STANDUP_COLLAPSE_STATE,
+  isStandupStoryExpanded,
+  StandupChildTasksCollapseState,
+  toggleStandupStoryExpanded,
+} from '../utils/childTasks';
 
 interface StandupRunnerModalProps {
   resources: ResourceGroup[];
@@ -37,6 +45,7 @@ interface StandupRunnerModalProps {
   onUpdateStatus: (storyId: number, newStatus: StoryStatus) => void;
   onToggleReviewed: (resourceName: string) => void;
   onSelectStory: (story: WorkItemStory) => void;
+  onRetryChildTasks?: (storyId: number) => void;
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 400;
@@ -51,6 +60,7 @@ export const StandupRunnerModal: React.FC<StandupRunnerModalProps> = ({
   onUpdateStatus,
   onToggleReviewed,
   onSelectStory,
+  onRetryChildTasks,
 }) => {
   // Respect Dashboard region selection strictly for resource scope (Section 3)
   const scopedResources = useMemo(() => {
@@ -62,6 +72,9 @@ export const StandupRunnerModal: React.FC<StandupRunnerModalProps> = ({
   }, [resources, selectedRegion]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [standupCollapseState, setStandupCollapseState] = useState<StandupChildTasksCollapseState>(
+    INITIAL_STANDUP_COLLAPSE_STATE
+  );
   // Live local calendar date (automatically rolls over at midnight or when tab regains focus next day)
   const todayDate = useLocalCalendarDate();
 
@@ -79,6 +92,31 @@ export const StandupRunnerModal: React.FC<StandupRunnerModalProps> = ({
     if (!currentResource) return '';
     return resolveResourceId(currentResource, resourceMaster);
   }, [currentResource, resourceMaster]);
+
+  // Scoped key for per-resource Child Tasks default-expanded state (auto-resets on resource navigation)
+  const currentResourceKey = useMemo(() => {
+    if (!currentResource) return '';
+    return buildStandupResourceKey(
+      currentIndex,
+      currentResourceId,
+      currentResource.name,
+      currentResource.region
+    );
+  }, [currentIndex, currentResourceId, currentResource]);
+
+  // Clear previous resource's manual collapse overrides whenever navigating to another resource
+  useEffect(() => {
+    setStandupCollapseState(INITIAL_STANDUP_COLLAPSE_STATE);
+  }, [currentResourceKey]);
+
+  const toggleStoryExpanded = useCallback(
+    (storyId: number) => {
+      setStandupCollapseState((prev) =>
+        toggleStandupStoryExpanded(prev, currentResourceKey, storyId)
+      );
+    },
+    [currentResourceKey]
+  );
 
   // Dynamically identify distinct project tags strictly from current resource's loaded ADO stories (Section 4)
   const currentProjectTags = useMemo(() => {
@@ -660,68 +698,105 @@ export const StandupRunnerModal: React.FC<StandupRunnerModalProps> = ({
             </div>
 
             <div className="flex flex-col gap-3">
-              {currentResource.stories.map((story) => (
-                <div 
-                  key={story.id} 
-                  className="bg-[#F9FAFB] hover:bg-white border border-[#E5E7EB] hover:border-[#D1D5DB] p-4 rounded-xl shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-all"
-                >
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2 mb-1 text-xs font-mono text-[#6B7280]">
-                      <span className="font-bold text-[#1C1C1C]">#{story.id}</span>
-                      <span>·</span>
-                      <span className="text-[#4B5563] font-medium">{story.project}</span>
-                      <span>·</span>
-                      <span>{story.tag}</span>
+              {currentResource.stories.map((story) => {
+                const isStoryExpanded = isStandupStoryExpanded(
+                  standupCollapseState,
+                  currentResourceKey,
+                  story.id
+                );
+                const hasChildTasksOrState =
+                  (story.childTasks && story.childTasks.length > 0) ||
+                  story.childTasksStatus === 'loading' ||
+                  story.childTasksStatus === 'error';
+
+                return (
+                  <div
+                    key={story.id}
+                    className="bg-[#F9FAFB] hover:bg-white border border-[#E5E7EB] hover:border-[#D1D5DB] p-4 rounded-xl shadow-xs flex flex-col transition-all"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1 text-xs font-mono text-[#6B7280] flex-wrap">
+                          <span className="font-bold text-[#1C1C1C]">#{story.id}</span>
+                          <span>·</span>
+                          <span className="text-[#4B5563] font-medium">{story.project}</span>
+                          <span>·</span>
+                          <span>{story.tag}</span>
+                          {hasChildTasksOrState && (
+                            <ChildTasksToggleButton
+                              storyId={story.id}
+                              childTasks={story.childTasks}
+                              status={story.childTasksStatus}
+                              isExpanded={isStoryExpanded}
+                              onToggle={() => toggleStoryExpanded(story.id)}
+                              variant="light"
+                              compact={true}
+                            />
+                          )}
+                        </div>
+
+                        <h4
+                          onClick={() => onSelectStory(story)}
+                          className="text-base font-semibold text-[#1F2937] hover:text-[#B45309] cursor-pointer transition-colors"
+                        >
+                          {story.title}
+                        </h4>
+
+                        {story.standupNotes && (
+                          <p className="text-xs text-[#6B7280] mt-1 italic">
+                            &quot;{story.standupNotes}&quot;
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Status & Points Controls */}
+                      <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
+                        <select
+                          value={story.status}
+                          onChange={(e) => onUpdateStatus(story.id, e.target.value as StoryStatus)}
+                          aria-label="Story Status"
+                          className={`text-xs font-mono font-bold py-1.5 px-3 min-w-[110px] rounded-lg border appearance-none cursor-pointer outline-none transition-colors ${
+                            story.status === 'Active'
+                              ? 'bg-red-50 text-red-700 border-red-300'
+                              : story.status === 'New'
+                              ? 'bg-sky-50 text-sky-700 border-sky-300'
+                              : story.status === 'Internal Review'
+                              ? 'bg-amber-50 text-amber-800 border-amber-300'
+                              : story.status === 'Resolved'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                              : story.status === 'Closed'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-red-100 text-red-800 border-red-400 font-bold'
+                          }`}
+                        >
+                          <option value="Active" className="bg-white text-[#1F2937]">In Progress</option>
+                          <option value="New" className="bg-white text-[#1F2937]">New</option>
+                          <option value="Internal Review" className="bg-white text-[#1F2937]">Internal Review</option>
+                          <option value="Resolved" className="bg-white text-[#1F2937]">Resolved</option>
+                          <option value="Closed" className="bg-white text-[#1F2937]">Closed</option>
+                          <option value="Blocked" className="bg-white text-red-700 font-bold">Blocked</option>
+                        </select>
+
+                        <span className="text-xs font-mono font-bold text-[#374151] bg-[#F3F4F6] px-3 py-1.5 rounded-lg border border-[#E5E7EB]">
+                          {story.storyPoints ?? 0} pts
+                        </span>
+                      </div>
                     </div>
 
-                    <h4 
-                      onClick={() => onSelectStory(story)}
-                      className="text-base font-semibold text-[#1F2937] hover:text-[#B45309] cursor-pointer transition-colors"
-                    >
-                      {story.title}
-                    </h4>
-
-                    {story.standupNotes && (
-                      <p className="text-xs text-[#6B7280] mt-1 italic">
-                        &quot;{story.standupNotes}&quot;
-                      </p>
+                    {/* Expandable Nested Azure DevOps Child Tasks */}
+                    {isStoryExpanded && hasChildTasksOrState && (
+                      <ChildTasksPanel
+                        storyId={story.id}
+                        childTasks={story.childTasks}
+                        status={story.childTasksStatus}
+                        errorMessage={story.childTasksError}
+                        onRetry={onRetryChildTasks}
+                        variant="light"
+                      />
                     )}
                   </div>
-
-                  {/* Status & Points Controls */}
-                  <div className="flex items-center gap-3 self-end sm:self-center">
-                    <select
-                      value={story.status}
-                      onChange={(e) => onUpdateStatus(story.id, e.target.value as StoryStatus)}
-                      aria-label="Story Status"
-                      className={`text-xs font-mono font-bold py-1.5 px-3 min-w-[110px] rounded-lg border appearance-none cursor-pointer outline-none transition-colors ${
-                        story.status === 'Active'
-                          ? 'bg-red-50 text-red-700 border-red-300'
-                          : story.status === 'New'
-                          ? 'bg-sky-50 text-sky-700 border-sky-300'
-                          : story.status === 'Internal Review'
-                          ? 'bg-amber-50 text-amber-800 border-amber-300'
-                          : story.status === 'Resolved'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                          : story.status === 'Closed'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                          : 'bg-red-100 text-red-800 border-red-400 font-bold'
-                      }`}
-                    >
-                      <option value="Active" className="bg-white text-[#1F2937]">In Progress</option>
-                      <option value="New" className="bg-white text-[#1F2937]">New</option>
-                      <option value="Internal Review" className="bg-white text-[#1F2937]">Internal Review</option>
-                      <option value="Resolved" className="bg-white text-[#1F2937]">Resolved</option>
-                      <option value="Closed" className="bg-white text-[#1F2937]">Closed</option>
-                      <option value="Blocked" className="bg-white text-red-700 font-bold">Blocked</option>
-                    </select>
-
-                    <span className="text-xs font-mono font-bold text-[#374151] bg-[#F3F4F6] px-3 py-1.5 rounded-lg border border-[#E5E7EB]">
-                      {story.storyPoints ?? 0} pts
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

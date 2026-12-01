@@ -71,6 +71,9 @@ export interface QueryApiResponse {
       testCUnder?: number;
       testDUnder?: number;
     };
+    childTasksRetrievedCount?: number;
+    childTaskBatchRequests?: number;
+    childTaskErrorsCount?: number;
     notes?: string;
   };
 }
@@ -307,11 +310,29 @@ export async function executeSprintQueryApi(params: {
   sprint?: string;
   iterationPath?: string;
   areaPath?: string;
+  forceRefresh?: boolean;
 }): Promise<QueryApiResponse> {
   const res = await fetch(`${API_BASE}/query`, {
     method: 'POST',
     headers: getAuthHeaders(),
     body: JSON.stringify(params),
+  });
+  return handleResponse(res);
+}
+
+export async function fetchStoryChildTasksApi(
+  storyIds: number[],
+  forceRefresh = true
+): Promise<{
+  success: boolean;
+  childTasksByStoryId: Record<string, import('../types').ChildTask[]>;
+  statusByStoryId: Record<string, import('../types').ChildTasksLoadState>;
+  errorByStoryId: Record<string, string>;
+}> {
+  const res = await fetch(`${API_BASE}/query/stories/child-tasks`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ storyIds, forceRefresh }),
   });
   return handleResponse(res);
 }
